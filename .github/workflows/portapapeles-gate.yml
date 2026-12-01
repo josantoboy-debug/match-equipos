@@ -1,0 +1,37 @@
+name: Portapapeles gate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'portapapeles/**'
+      - 'apps-script/portapapeles/**'
+      - 'tests/portapapeles-smoke.cjs'
+      - '.github/workflows/portapapeles-gate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  portapapeles-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Text integrity and syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(git ls-files portapapeles apps-script/portapapeles tests/portapapeles-smoke.cjs .github/workflows/portapapeles-gate.yml)
+          python3 scripts/verify_text_integrity.py "${files[@]}"
+          for f in portapapeles/*.js tests/portapapeles-smoke.cjs; do node --check "$f"; done
+          cp apps-script/portapapeles/Code.gs "$RUNNER_TEMP/code-gs.js"
+          node --check "$RUNNER_TEMP/code-gs.js"
+
+      - name: Install browser test dependency
+        run: npm install --no-save --no-package-lock puppeteer-core@24.16.0
+
+      - name: Static, Apps Script server and browser contract
+        run: node tests/portapapeles-smoke.cjs
