@@ -1,9 +1,10 @@
-/* Portapapeles personal · version 20261201-clip3 */
+/* Portapapeles personal · version 20261201-clip4 */
 :root{
   color-scheme:dark;
   --bg:#090d14;--bg2:#14213a;--card:#111824;--campo:#0b111b;--line:#263247;--line2:#34445f;
   --text:#edf3fb;--muted:#9ba9bd;--accent:#4f8cff;--pri:#2457a7;--pri-tx:#ffffff;
   --sec:#182234;--danger:#ff9a9a;--danger-bg:#2a1418;--danger-line:#6d3030;--ok:#7ee2a8;--warn:#ffd989;
+  --copiada:#4f9a8b;--copiada-bg:rgba(79,154,139,.13);--copiada-tx:#8fd3c3;
   --nav:#111a27;--nav-tx:#b9c6d6;--nav-activo:linear-gradient(180deg,#1d4072,#18325a);--fijada:#e8b84a;
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
 }
@@ -78,6 +79,11 @@ textarea{min-height:30vh;max-height:70vh;resize:vertical;font-family:var(--mono)
 .meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
 .info{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
 .meta time{color:var(--muted);font-size:.85rem}
+.item.copiada{border-color:var(--copiada);background:linear-gradient(var(--copiada-bg),var(--copiada-bg)),var(--card);box-shadow:inset 4px 0 0 var(--copiada)}
+.item.copiada .txt{border-color:var(--copiada)}
+.item.fijada.copiada{box-shadow:inset 4px 0 0 var(--copiada),0 0 0 1px var(--fijada)}
+.chip-copiada{display:none;font-size:.75rem;font-weight:700;color:var(--copiada-tx);border:1px solid var(--copiada);border-radius:999px;padding:2px 8px}
+.item.copiada .chip-copiada{display:inline-flex}
 .chip-fijada{font-size:.75rem;font-weight:700;color:var(--fijada);border:1px solid var(--fijada);border-radius:999px;padding:2px 8px}
 .meta .acc{margin-left:auto}
 .meta .acc .btn{min-width:88px}
