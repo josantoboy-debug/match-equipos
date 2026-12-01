@@ -1,25 +1,24 @@
 <!doctype html>
-<html lang="es" data-portapapeles-version="20261201-clip2" data-nav-version="20261201-appnav2">
+<html lang="es" data-portapapeles-version="20261201-clip3" data-nav-version="20261201-appnav2">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://script.google.com https://script.googleusercontent.com https://yvlayxmhcngdqribcmkh.supabase.co; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
-  <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#090d14" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f4f6fa" media="(prefers-color-scheme: light)">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#090d14">
   <meta name="robots" content="noindex,nofollow">
   <meta name="referrer" content="no-referrer">
-  <meta name="portapapeles-version" content="20261201-clip2">
+  <meta name="portapapeles-version" content="20261201-clip3">
   <meta name="app-navigation-version" content="20261201-appnav2">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Portapapeles">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Portapapeles</title>
-  <link rel="manifest" href="manifest.json?v=20261201-clip2">
+  <link rel="manifest" href="manifest.json?v=20261201-clip3">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="portapapeles.css?v=20261201-clip2">
+  <link rel="stylesheet" href="portapapeles.css?v=20261201-clip3">
 </head>
 <body>
 <div id="banner" class="banner" role="status" aria-live="polite" hidden>
@@ -60,6 +59,7 @@
   </section>
 
   <section id="vistaApp" hidden aria-label="Portapapeles">
+    <div class="col-editor">
     <div class="fila sesion">
       <span class="mut">Operador: <strong id="operadorNombre"></strong></span>
       <button id="bSalir" class="btn sec" type="button">Salir</button>
@@ -73,7 +73,10 @@
         <button id="bGuardar" class="btn pri" type="button">Guardar</button>
       </div>
     </div>
+    </div>
+    <div class="col-historial" aria-label="Historial">
     <div class="fila herramientas">
+      <h2 class="titulo-historial">Historial</h2>
       <span id="estado" class="mut"></span>
       <div class="acc">
         <button id="bSeleccionar" class="btn sec" type="button" aria-pressed="false">Seleccionar</button>
@@ -90,14 +93,15 @@
         <button id="bSelCancelar" class="btn sec" type="button">Cancelar</button>
       </div>
     </div>
+    </div>
   </section>
 
-  <footer class="pie">Portapapeles personal · v20261201-clip2</footer>
+  <footer class="pie">Portapapeles personal · v20261201-clip3</footer>
 </main>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-<script src="portapapeles-config.js?v=20261201-clip2"></script>
-<script src="portapapeles.js?v=20261201-clip2"></script>
+<script src="portapapeles-config.js?v=20261201-clip3"></script>
+<script src="portapapeles.js?v=20261201-clip3"></script>
 </body>
 </html>
