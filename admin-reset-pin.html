@@ -17,7 +17,8 @@
     .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}button,a.button{min-height:44px;border-radius:10px;border:1px solid #4268a9;background:var(--blue2);color:#fff;padding:10px 15px;font-weight:800;font:inherit;text-decoration:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}button.secondary,a.secondary{background:#182234;border-color:#38485f}button:disabled{opacity:.45;cursor:not-allowed}
     .session{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;background:#0b111b;border:1px solid #263247;border-radius:10px;margin:14px 0 0}.session strong{color:var(--ok)}#status{border:1px solid #2b3a52;background:#0c131e;border-radius:12px;padding:12px 14px;margin:14px 0;min-height:46px;color:#cbd6e8;line-height:1.45}#status[data-type="success"]{border-color:#245c43;color:var(--ok);background:#0d2119}#status[data-type="error"]{border-color:#6d3030;color:var(--danger);background:#231010}
     .note{font-size:12px;color:var(--muted);margin-top:12px;line-height:1.55}.warning{font-size:12px;color:var(--warn);border-left:3px solid #8c6822;padding-left:10px;margin-top:12px}.recovery{border-color:#6d5423}.recovery h2{color:#ffe3a3}[hidden]{display:none!important}footer{margin-top:18px;color:#79879b;text-align:center;font-size:11px}
-    @media(max-width:640px){main{padding:20px 12px 40px}.grid{grid-template-columns:1fr}.full{grid-column:auto}h1{font-size:22px}.card{padding:15px}.actions>*{flex:1 1 100%}}
+    .users{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:8px}.user{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;background:#0b111b;border:1px solid #263247;border-radius:10px}.user.inactivo{opacity:.62;border-style:dashed}.user-info{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}.user-name{font-weight:800;overflow-wrap:anywhere}.chip{font-size:11px;font-weight:800;border-radius:999px;padding:3px 8px;border:1px solid #38485f;color:#cbd6e8}.chip.admin{border-color:#3d67a8;color:#a9c7ff}.chip.off{border-color:#6d3030;color:var(--danger)}button.danger{background:#3a1414;border-color:#8a3a3a}button.danger.confirmando{background:#a12d2d;border-color:#ff9a9a}.yo{font-size:12px;color:var(--muted)}#usersStatus{font-size:13px;color:var(--muted);margin-top:10px;min-height:18px}#usersStatus[data-type="error"]{color:var(--danger)}#usersStatus[data-type="success"]{color:var(--ok)}
+    @media(max-width:640px){main{padding:20px 12px 40px}.user>button{flex:1 1 100%}.grid{grid-template-columns:1fr}.full{grid-column:auto}h1{font-size:22px}.card{padding:15px}.actions>*{flex:1 1 100%}}
   </style>
 </head>
 <body>
@@ -61,8 +62,16 @@
     <div class="note">El PIN anterior no puede verse ni recuperarse. Los cambios quedan auditados en Supabase. Si cambias el PIN del mismo administrador autorizado, la sesión se cerrará inmediatamente.</div>
   </section>
 
+  <section id="usersPanel" class="card" hidden aria-labelledby="usersTitle">
+    <h2 id="usersTitle">3. Usuarios</h2>
+    <p>Desactivar quita al usuario de todas las listas, impide su acceso y cierra sus sesiones. Su historial se conserva y puede reactivarse.</p>
+    <ul id="usersList" class="users" aria-label="Usuarios"></ul>
+    <div id="usersStatus" role="status" aria-live="polite"></div>
+    <div class="note">Toca «Desactivar» dos veces para confirmar. No puedes desactivarte a ti mismo ni dejar el sistema sin administradores.</div>
+  </section>
+
   <footer>Desarrollado por Josue Parfait &amp; Marcos Rodríguez · © 2026</footer>
 </main>
-<script src="admin-reset-pin.js?v=20260831-2"></script>
+<script src="admin-reset-pin.js?v=20261201-users1"></script>
 </body>
 </html>
