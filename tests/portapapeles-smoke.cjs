@@ -17,7 +17,7 @@ const vm = require('vm');
 const ROOT = path.resolve(__dirname, '..');
 const DIR = path.join(ROOT, 'portapapeles');
 const CODE_GS = path.join(ROOT, 'apps-script', 'portapapeles', 'Code.gs');
-const VERSION = '20261201-clip6';
+const VERSION = '20261201-clip7';
 const NAV_VERSION = '20261201-appnav2';
 const TEST_API = 'https://script.google.com/macros/s/TEST_DEPLOYMENT_NOT_REAL/exec';
 const ECHO = 'https://script.googleusercontent.com/macros/echo';
@@ -530,7 +530,10 @@ async function pruebaEscaner(browser, base, viewport, estadoSrv) {
   const vacia = path.join(require('os').tmpdir(), 'vacia-prueba.png');
   const pv = await browser.newPage(); await pv.setViewport({ width: 400, height: 300 }); await pv.setContent('<body style="background:#777"></body>');
   fs.writeFileSync(vacia, await pv.screenshot({ type: 'png' })); await pv.close();
-  await (await page.$('#fotoGaleria')).uploadFile(vacia);
+  assert.strictEqual(await visible(page, '#bGaleria'), true, 'Galería visible en el editor sin abrir el escáner');
+  const [selector] = await Promise.all([page.waitForFileChooser({ timeout: 5000 }), page.click('#bGaleria')]);
+  assert.strictEqual(selector.isMultiple(), false);
+  await selector.accept([vacia]);
   await page.waitForFunction(() => document.querySelector('#escEstado').dataset.tipo === 'error', { timeout: 60000 });
   assert.deepStrictEqual(externos, [], 'el escáner no contacta otros orígenes');
   assert.deepStrictEqual(errores, []);
@@ -875,7 +878,7 @@ async function pruebaPwa(browser, base, estadoSrv) {
   page.on('console', m => { if (m.type() === 'error') consola.push(m.text()); });
   page.on('pageerror', e => consola.push(String(e)));
   await page.goto(`${base}/portapapeles/manifest.json`);
-  await page.evaluate(() => caches.open('portapapeles-shell-20261201-clip5').then(c => c.put('index.html', new Response('VIEJO'))));
+  await page.evaluate(() => caches.open('portapapeles-shell-20261201-clip6').then(c => c.put('index.html', new Response('VIEJO'))));
   await page.goto(`${base}/portapapeles/`, { waitUntil: 'load' });
   const sw = await page.evaluate(async () => {
     const reg = await navigator.serviceWorker.ready;
@@ -883,7 +886,7 @@ async function pruebaPwa(browser, base, estadoSrv) {
     let claves = [];
     for (let i = 0; i < 50; i++) {
       claves = await caches.keys();
-      if (!claves.includes('portapapeles-shell-20261201-clip5')) break;
+      if (!claves.includes('portapapeles-shell-20261201-clip6')) break;
       await new Promise(r => setTimeout(r, 100));
     }
     return { scope: reg.scope, controlado: !!navigator.serviceWorker.controller, claves };
