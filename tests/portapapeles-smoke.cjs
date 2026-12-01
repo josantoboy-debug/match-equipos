@@ -17,7 +17,7 @@ const vm = require('vm');
 const ROOT = path.resolve(__dirname, '..');
 const DIR = path.join(ROOT, 'portapapeles');
 const CODE_GS = path.join(ROOT, 'apps-script', 'portapapeles', 'Code.gs');
-const VERSION = '20261201-clip5';
+const VERSION = '20261201-clip6';
 const NAV_VERSION = '20261201-appnav2';
 const TEST_API = 'https://script.google.com/macros/s/TEST_DEPLOYMENT_NOT_REAL/exec';
 const ECHO = 'https://script.googleusercontent.com/macros/echo';
@@ -256,7 +256,7 @@ function pruebasServidor() {
   const tB = supa.emitir(OP_B);
   r = p({ accion: 'listar', token: tA });
   assert.deepStrictEqual(r.json, { ok: true, items: [] });
-  assert.deepStrictEqual(S.filas[0], ['id', 'fecha', 'texto', 'operador', 'fijado'], 'encabezado migrado a 5 columnas');
+  assert.deepStrictEqual(S.filas[0], ['id', 'fecha', 'texto', 'operador', 'fijado', 'caduca'], 'encabezado migrado a 6 columnas');
   const v = supa.validaciones;
   p({ accion: 'listar', token: tA });
   assert.strictEqual(supa.validaciones, v, 'el token validado se recuerda 60 s');
@@ -317,6 +317,26 @@ function pruebasServidor() {
   assert.strictEqual(p({ accion: 'listar', token: supa.emitir(OP_A) }).json.code, 'RED');
   supa.caido = false;
 
+  // Entradas secretas: caducan a los 10 min, no se fijan, el servidor las purga solo
+  const tS = supa.emitir(OP_A);
+  const antes = S.filas.length;
+  r = p({ accion: 'guardar', token: tS, texto: 'clave-secreta-ficticia', secreto: true });
+  const sec = r.json.items.find(i => i.texto === 'clave-secreta-ficticia');
+  assert.ok(sec && sec.secreto === true && !sec.fijado, 'la entrada secreta se marca');
+  const vida = Date.parse(sec.caduca) - Date.parse(sec.fecha);
+  assert.ok(Math.abs(vida - 10 * 60000) < 2000, `caduca a los 10 min (${vida} ms)`);
+  r = p({ accion: 'guardar', token: tS, texto: 'normal', secreto: 'si' });
+  assert.ok(!r.json.items.find(i => i.texto === 'normal').secreto, 'solo secreto === true crea una secreta');
+  assert.deepStrictEqual(p({ accion: 'fijar', token: tS, id: sec.id, fijo: true }).json, { ok: false, error: 'Las entradas secretas no se pueden fijar' });
+  const real = S.ctx.ahora_;
+  S.ctx.ahora_ = () => new Date(Date.now() + 9 * 60000);
+  assert.ok(textos(p({ accion: 'listar', token: tS })).includes('clave-secreta-ficticia'), 'sigue viva a los 9 min');
+  S.ctx.ahora_ = () => new Date(Date.now() + 11 * 60000);
+  assert.ok(!textos(p({ accion: 'listar', token: tS })).includes('clave-secreta-ficticia'), 'a los 11 min ya no se lista');
+  assert.ok(!S.filas.some(f => f[2] === 'clave-secreta-ficticia'), 'y se borró de la hoja');
+  assert.strictEqual(S.filas.length, antes + 1, 'la normal sigue en la hoja');
+  S.ctx.ahora_ = real;
+
   const g = S.ctx.doGet();
   assert.ok(g.html.includes(SUITE[2]) && !/Index/.test(g.html), 'doGet redirige a la app de GitHub Pages');
   console.log('PORTAPAPELES_SERVER_OK');
@@ -335,6 +355,7 @@ function servidorEstatico() {
       res.end(estado.config);
       return;
     }
+    if (estado.colgarModelo > 0 && ruta.endsWith('/eng.traineddata.gz')) { estado.colgarModelo--; estado.colgadas = (estado.colgadas || 0) + 1; return; } // descarga atascada
     const archivo = path.join(ROOT, path.normalize(ruta));
     if (!archivo.startsWith(ROOT + path.sep)) { res.writeHead(403); res.end(); return; }
     fs.readFile(archivo, (err, buf) => {
@@ -449,35 +470,50 @@ async function fotoEtiqueta(browser, rot) {
   return f;
 }
 
-async function pruebaEscaner(browser, base, viewport) {
-  const supa = crearSupabase();
-  const mundo = { supa, S: crearServidor(supa) };
-  const { ctx, page, reg } = await abrir(browser, base, mundo, { viewport });
-  const externos = [];
-  page.on('request', r => { const u = r.url(); if (!/^(data|blob):/.test(u) && !u.startsWith(base) && !u.startsWith(SUPABASE) && !u.startsWith('https://script.google')) externos.push(u.slice(0, 120)); });
+// Sin interceptación de red: con ella, las peticiones del Web Worker del OCR se cuelgan de forma
+// intermitente en Puppeteer (medido: 8/8 OK sin interceptar). Config inválida → la página no llama
+// a ningún backend; el escáner es 100 % local. El servidor de prueba cuelga la 1.ª descarga del modelo.
+async function pruebaEscaner(browser, base, viewport, estadoSrv) {
+  estadoSrv.config = configJs('no-valida', { ESCANER_PLAZO_MS: 8000 });
+  estadoSrv.colgarModelo = 1;
+  estadoSrv.colgadas = 0;
+  const ctx = await browser.createBrowserContext();
+  const page = await ctx.newPage();
+  await page.setBypassServiceWorker(true);
+  await page.setViewport({ width: viewport.width, height: viewport.height, deviceScaleFactor: 1, isMobile: viewport.width < 600, hasTouch: viewport.width < 900 });
+  const errores = [], consola = [], externos = [];
+  page.on('pageerror', e => errores.push(String(e)));
+  page.on('console', m => { if (m.type() === 'error') consola.push(m.text()); });
+  page.on('request', r => { const u = r.url(); if (!/^(data|blob):/.test(u) && !u.startsWith(base)) externos.push(u.slice(0, 120)); });
   await page.goto(base + '/portapapeles/', { waitUntil: 'domcontentloaded' });
-  await login(page, OP_A, PIN_A);
-  await esperarVisible(page, '#vistaApp');
+  await esperarVisible(page, '#vistaConfig');
+  await page.evaluate(() => { document.getElementById('vistaConfig').hidden = true; document.getElementById('vistaApp').hidden = false; });
   assert.strictEqual(await visible(page, '#panelEscaner'), false);
+  assert.strictEqual(await page.$eval('#fotoEscaner', i => i.getAttribute('capture')), 'environment', 'Escanear abre directo la cámara trasera');
+  assert.strictEqual(await page.$eval('#fotoGaleria', i => i.hasAttribute('capture')), false, 'Galería permite elegir una foto guardada');
+  const esperarFin = () => page.waitForFunction(() => /^Listo/.test(document.querySelector('#escEstado').textContent) || document.querySelector('#escEstado').dataset.tipo === 'error', { timeout: 90000 });
+
   const foto = await fotoEtiqueta(browser, -4);
-  const input = await page.$('#fotoEscaner');
-  await input.uploadFile(foto);
-  await page.waitForFunction(() => /^Listo/.test(document.querySelector('#escEstado').textContent) || document.querySelector('#escEstado').dataset.tipo === 'error', { timeout: 90000 });
+  await (await page.$('#fotoEscaner')).uploadFile(foto);
+  await esperarFin();
   const r = await page.evaluate(() => ({
     estado: document.querySelector('#escEstado').textContent,
     filas: [...document.querySelectorAll('.esc-fila')].map(f => ({ chip: f.querySelector('.esc-chip').textContent, valor: f.querySelector('.esc-valor').textContent, largo: f.querySelector('.esc-largo').textContent })),
     vista: !document.querySelector('#escVista').hidden && document.querySelector('#escVista').width > 0
   }));
   assert.ok(/QR encontrado/.test(r.estado), `estado: ${r.estado}`);
+  assert.strictEqual(estadoSrv.colgadas, 1, 'la descarga del modelo se atascó una vez');
   assert.deepStrictEqual(r.filas.find(f => f.chip === 'Exacta (QR)'), { chip: 'Exacta (QR)', valor: ESC.wifi, largo: '12 caracteres' }, 'clave WiFi exacta desde el QR');
   const admin = r.filas.find(f => f.chip === 'Leída del texto');
   assert.ok(admin, 'debe leer la clave de administración del texto');
-  assert.strictEqual(admin.valor, ESC.admin, 'OCR de la clave admin');
+  assert.strictEqual(admin.valor, ESC.admin, 'OCR de la clave admin (tras reintentar la descarga)');
   assert.strictEqual(admin.largo, '12 caracteres');
   assert.ok(r.vista, 'muestra el recorte de la etiqueta para comparar');
-  // Guardar desde el escáner crea la entrada en el historial
-  await tocar(page, '.esc-fila:first-of-type .btn.pri');
-  await page.waitForFunction(t => [...document.querySelectorAll('#lista article pre')].some(p => p.textContent === t), { timeout: 8000 }, ESC.admin);
+  // "Editar" lleva la clave al editor y activa el modo secreto (son contraseñas)
+  await tocar(page, '.esc-fila:first-of-type .btn.sec');
+  assert.strictEqual(await page.$eval('#txt', t => t.value), ESC.admin);
+  assert.strictEqual(await page.$eval('#bSecreto', b => b.getAttribute('aria-pressed')), 'true');
+  await page.$eval('#txt', t => { t.value = ''; t.dispatchEvent(new Event('input')); });
   // Pegar una imagen con Ctrl+V también la escanea
   await page.click('#escCerrar');
   assert.strictEqual(await visible(page, '#panelEscaner'), false);
@@ -487,21 +523,22 @@ async function pruebaEscaner(browser, base, viewport) {
     const dt = new DataTransfer(); dt.items.add(new File([u], 'captura.jpg', { type: 'image/jpeg' }));
     document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
   }, b64);
-  await page.waitForFunction(() => /^Listo/.test(document.querySelector('#escEstado').textContent), { timeout: 60000 });
+  await esperarFin();
   assert.ok(await page.$$eval('.esc-fila .esc-valor', v => v.some(x => x.textContent.length === 12)));
-  // Imagen sin etiqueta: mensaje claro, sin romper nada
+  // Imagen sin etiqueta (desde Galería): mensaje claro, sin romper nada
   await page.click('#escCerrar');
   const vacia = path.join(require('os').tmpdir(), 'vacia-prueba.png');
   const pv = await browser.newPage(); await pv.setViewport({ width: 400, height: 300 }); await pv.setContent('<body style="background:#777"></body>');
   fs.writeFileSync(vacia, await pv.screenshot({ type: 'png' })); await pv.close();
-  await (await page.$('#fotoEscaner')).uploadFile(vacia);
+  await (await page.$('#fotoGaleria')).uploadFile(vacia);
   await page.waitForFunction(() => document.querySelector('#escEstado').dataset.tipo === 'error', { timeout: 60000 });
   assert.deepStrictEqual(externos, [], 'el escáner no contacta otros orígenes');
-  assert.deepStrictEqual(reg.errores, []);
-  assert.deepStrictEqual(reg.consola, []);
-  const sinDesborde = await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
-  assert.ok(sinDesborde, `desborde con el escáner en ${viewport.name}`);
+  assert.deepStrictEqual(errores, []);
+  assert.deepStrictEqual(consola, []);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `desborde con el escáner en ${viewport.name}`);
   await ctx.close();
+  estadoSrv.config = null;
+  estadoSrv.colgarModelo = 0;
 }
 
 async function flujoPrincipal(browser, base, viewport, extendido) {
@@ -625,6 +662,30 @@ async function flujoPrincipal(browser, base, viewport, extendido) {
   assert.strictEqual(await page.$eval(borrar, b => b.textContent), '¿Borrar?');
   await page.click(borrar);
   await page.waitForFunction(() => document.querySelectorAll('#lista article').length === 1, { timeout: 6000 });
+
+  // i2) Entrada secreta: oculta, sin Fijar, "Ver" la muestra y "Copiar" la copia y la borra del servidor
+  await page.click('#bSecreto');
+  assert.strictEqual(await page.$eval('#bGuardar', b => b.textContent), 'Guardar secreto');
+  await page.$eval('#txt', el => { el.value = 'S3cr3t-ficticio'; el.dispatchEvent(new Event('input')); });
+  await page.click('#bGuardar');
+  await page.waitForFunction(() => document.querySelector('#lista article.secreta'), { timeout: 6000 });
+  const sec = await page.$eval('#lista article.secreta', a => ({
+    texto: a.querySelector('pre').textContent, chip: a.querySelector('.chip-secreto').textContent,
+    acciones: [...a.querySelectorAll('[data-accion]')].map(b => b.dataset.accion)
+  }));
+  assert.ok(!sec.texto.includes('S3cr3t') && sec.texto.includes('(15)'), `oculta con su longitud: ${sec.texto}`);
+  assert.ok(/se borra en 10 min/.test(sec.chip), sec.chip);
+  assert.deepStrictEqual(sec.acciones, ['ver', 'copiar', 'borrar'], 'una secreta no se fija');
+  assert.strictEqual(await page.$eval('#bSecreto', b => b.getAttribute('aria-pressed')), 'false', 'el modo secreto se apaga tras guardar');
+  await page.click('#lista article.secreta [data-accion="ver"]');
+  assert.strictEqual(await page.$eval('#lista article.secreta pre', p => p.textContent), 'S3cr3t-ficticio');
+  await page.click('#lista article.secreta [data-accion="ver"]');
+  assert.ok(!(await page.$eval('#lista article.secreta pre', p => p.textContent)).includes('S3cr3t'), 'Ocultar la vuelve a tapar');
+  await page.bringToFront();
+  await page.click('#lista article.secreta [data-accion="copiar"]');
+  await page.waitForFunction(() => !document.querySelector('#lista article.secreta'), { timeout: 6000 });
+  assert.strictEqual(await page.evaluate(() => navigator.clipboard.readText()), 'S3cr3t-ficticio');
+  assert.ok(!mundo.S.filas.some(f => f[2] === 'S3cr3t-ficticio'), 'copiar una secreta la borra del servidor');
 
   // j) Diseño: barra de apps, sin desbordes, controles de 44 px o más, inputs de 16 px
   const diseño = await page.evaluate(() => ({
@@ -814,7 +875,7 @@ async function pruebaPwa(browser, base, estadoSrv) {
   page.on('console', m => { if (m.type() === 'error') consola.push(m.text()); });
   page.on('pageerror', e => consola.push(String(e)));
   await page.goto(`${base}/portapapeles/manifest.json`);
-  await page.evaluate(() => caches.open('portapapeles-shell-20261201-clip4').then(c => c.put('index.html', new Response('VIEJO'))));
+  await page.evaluate(() => caches.open('portapapeles-shell-20261201-clip5').then(c => c.put('index.html', new Response('VIEJO'))));
   await page.goto(`${base}/portapapeles/`, { waitUntil: 'load' });
   const sw = await page.evaluate(async () => {
     const reg = await navigator.serviceWorker.ready;
@@ -822,7 +883,7 @@ async function pruebaPwa(browser, base, estadoSrv) {
     let claves = [];
     for (let i = 0; i < 50; i++) {
       claves = await caches.keys();
-      if (!claves.includes('portapapeles-shell-20261201-clip4')) break;
+      if (!claves.includes('portapapeles-shell-20261201-clip5')) break;
       await new Promise(r => setTimeout(r, 100));
     }
     return { scope: reg.scope, controlado: !!navigator.serviceWorker.controller, claves };
@@ -881,7 +942,7 @@ async function pruebaPwa(browser, base, estadoSrv) {
     console.log('PORTAPAPELES_CONFIG_GUARD_OK');
     await pruebaPwa(browser, base, estado);
     for (const vp of [{ name: 'desktop', width: 1366, height: 768 }, { name: 'mobile', width: 390, height: 844 }]) {
-      await pruebaEscaner(browser, base, vp);
+      await pruebaEscaner(browser, base, vp, estado);
       console.log(`PORTAPAPELES_ESCANER_${vp.name.toUpperCase()}_OK`);
     }
   } finally {

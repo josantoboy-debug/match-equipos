@@ -1,16 +1,19 @@
-// Portapapeles personal — backend Google Apps Script (v3)
+// Portapapeles personal — backend Google Apps Script (v4)
 // Copia de referencia del archivo "Código" del proyecto Apps Script "Portapapeles".
 // Frontend: /match-equipos/portapapeles/ en GitHub Pages (llama a doPost).
 // Acceso: la misma sesión de operador de Match Equipos / Generador PDT (Supabase).
 //   El navegador inicia sesión en Supabase con operador + PIN y envía aquí solo el token;
 //   este script valida el token en cada llamada y nunca recibe el PIN.
 // Cada operador tiene su propio portapapeles (columna "operador").
+// v4: entradas secretas (columna "caduca"): no se fijan, se borran al copiarlas (lo pide el cliente)
+//     y el servidor las elimina al caducar en cualquier llamada.
 
 const HOJA = 'Portapapeles';
 const MAX_CHARS = 50000;     // límite de una celda de Sheets
 const MAX_ENTRADAS = 100;    // entradas no fijadas más recientes que se devuelven
 const MAX_LOTE = 100;        // máximo de ids por borrado múltiple
-const ENCABEZADO = ['id', 'fecha', 'texto', 'operador', 'fijado'];
+const ENCABEZADO = ['id', 'fecha', 'texto', 'operador', 'fijado', 'caduca'];
+const MIN_SECRETO = 10;      // minutos de vida de una entrada secreta
 const COLUMNAS = ENCABEZADO.length;
 const SUPABASE_URL = 'https://yvlayxmhcngdqribcmkh.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_9XPD5yoq2N1CQCnYt3D7Fg_IGQrZbJN'; // clave pública, la misma del navegador
@@ -27,7 +30,7 @@ function doGet() {
 }
 
 // ---------- API HTTP ----------
-// POST con cuerpo JSON: { accion, token, texto?, id?, ids?, fijo? }
+// POST con cuerpo JSON: { accion, token, texto?, secreto?, id?, ids?, fijo? }
 //   accion: 'listar' | 'guardar' | 'borrar' | 'fijar'
 // El cliente envía Content-Type text/plain para evitar el preflight CORS.
 function doPost(e) {
@@ -44,7 +47,7 @@ function doPost(e) {
       const s = sesion_(req.token);
       if (!s.ok) r = s;
       else if (req.accion === 'listar') r = listar_(s.operador);
-      else if (req.accion === 'guardar') r = guardar_(s.operador, req.texto);
+      else if (req.accion === 'guardar') r = guardar_(s.operador, req.texto, req.secreto === true);
       else if (req.accion === 'borrar') r = borrar_(s.operador, req.ids !== undefined ? req.ids : [req.id]);
       else r = fijar_(s.operador, req.id, req.fijo);
     }
@@ -103,17 +106,24 @@ function sesion_(token) {
 // ---------- Acciones (siempre limitadas al operador de la sesión) ----------
 function listar_(op) {
   return conLock_(function () {
-    return { ok: true, items: leer_(hoja_(), op.id) };
+    const sh = hoja_();
+    purgar_(sh);
+    return { ok: true, items: leer_(sh, op.id) };
   });
 }
 
-function guardar_(op, texto) {
+function ahora_() { return new Date(); }
+
+function guardar_(op, texto, secreto) {
   texto = String(texto == null ? '' : texto);
   if (!texto.trim()) return { ok: false, error: 'El texto está vacío' };
   if (texto.length > MAX_CHARS) return { ok: false, error: 'Máximo ' + MAX_CHARS + ' caracteres' };
   return conLock_(function () {
     const sh = hoja_();
-    const fila = [Utilities.getUuid(), new Date().toISOString(), texto, op.id, ''];
+    purgar_(sh);
+    const t = ahora_();
+    const caduca = secreto ? new Date(t.getTime() + MIN_SECRETO * 60000).toISOString() : '';
+    const fila = [Utilities.getUuid(), t.toISOString(), texto, op.id, '', caduca];
     sh.getRange(sh.getLastRow() + 1, 1, 1, COLUMNAS).setValues([fila]);
     return { ok: true, items: leer_(sh, op.id) };
   });
@@ -127,6 +137,7 @@ function borrar_(op, ids) {
   ids.forEach(function (id) { buscar[String(id)] = true; });
   return conLock_(function () {
     const sh = hoja_();
+    purgar_(sh);
     const n = sh.getLastRow() - 1;
     if (n >= 1) {
       const filas = sh.getRange(2, 1, n, COLUMNAS).getValues();
@@ -146,6 +157,7 @@ function fijar_(op, id, fijo) {
       const filas = sh.getRange(2, 1, n, COLUMNAS).getValues();
       for (let i = 0; i < filas.length; i++) {
         if (String(filas[i][0]) === String(id) && String(filas[i][3]) === op.id) {
+          if (String(filas[i][5])) return { ok: false, error: 'Las entradas secretas no se pueden fijar' };
           sh.getRange(i + 2, 5).setValue(fijo ? '1' : '');
           break;
         }
@@ -177,11 +189,23 @@ function hoja_() {
   let sh = ss.getSheetByName(HOJA);
   if (!sh) { sh = ss.getSheets()[0]; sh.setName(HOJA); }
   if (sh.getLastRow() === 0 || String(sh.getRange(1, COLUMNAS).getValue()) !== ENCABEZADO[COLUMNAS - 1]) {
-    sh.getRange('A:E').setNumberFormat('@'); // todo como texto plano
+    sh.getRange('A:F').setNumberFormat('@'); // todo como texto plano
     sh.getRange(1, 1, 1, COLUMNAS).setValues([ENCABEZADO]).setFontWeight('bold');
     sh.setFrozenRows(1);
   }
   return sh;
+}
+
+// Elimina las entradas secretas caducadas (de cualquier operador). Se llama dentro del lock.
+function purgar_(sh) {
+  const n = sh.getLastRow() - 1;
+  if (n < 1) return;
+  const ahora = ahora_().getTime();
+  const filas = sh.getRange(2, 1, n, COLUMNAS).getValues();
+  for (let i = filas.length - 1; i >= 0; i--) {
+    const c = String(filas[i][5] || '');
+    if (c && !(Date.parse(c) > ahora)) sh.deleteRow(i + 2);
+  }
 }
 
 // Devuelve solo las entradas del operador: primero las fijadas, luego las más recientes.
@@ -193,7 +217,9 @@ function leer_(sh, operadorId) {
   const resto = [];
   datos.forEach(function (r) {
     if (String(r[3]) !== operadorId) return;
-    const item = { id: String(r[0]), fecha: String(r[1]), texto: String(r[2]), fijado: String(r[4]) === '1' };
+    const caduca = String(r[5] || '');
+    const item = { id: String(r[0]), fecha: String(r[1]), texto: String(r[2]), fijado: !caduca && String(r[4]) === '1' };
+    if (caduca) { item.secreto = true; item.caduca = caduca; }
     (item.fijado ? fijadas : resto).push(item);
   });
   return fijadas.reverse().concat(resto.slice(-MAX_ENTRADAS).reverse());
