@@ -1,4 +1,4 @@
-/* Portapapeles personal · escáner de etiquetas · version 20261201-clip5
+/* Portapapeles personal · escáner de etiquetas · version 20261201-clip6
  * Foto de la etiqueta del módem → QR (datos WiFi exactos, zxing-cpp) + OCR del texto ("Password: …", Tesseract).
  * Todo se procesa en este dispositivo: la foto nunca sale del navegador.
  * Las librerías (zxing-wasm, Tesseract) se cargan solo al usar el escáner, desde /portapapeles/vendor/.
@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '20261201-clip5';
+  var VERSION = '20261201-clip6';
   var VENDOR = 'vendor/';
   var MAX_LADO = 2000;      // px del lado mayor al procesar la foto
   var QR_SALIDA = 775;      // ancho del QR en el recorte para el OCR (letra ~ 30-40 px)
@@ -20,6 +20,8 @@
 
   var worker = null;
   var trabajando = false;
+  // Si la descarga del lector se cuelga (red móvil inestable), no esperar para siempre: plazo + 1 reintento
+  var PLAZO_LECTOR = (window.PORTAPAPELES_CONFIG && window.PORTAPAPELES_CONFIG.ESCANER_PLAZO_MS) || 60000;
 
   function $(id) { return document.getElementById(id); }
 
@@ -65,25 +67,117 @@
     return qrListo;
   }
 
+  function conPlazo(promesa, ms) {
+    return new Promise(function (ok, mal) {
+      var t = setTimeout(function () { var e = new Error('El lector tardó demasiado en prepararse.'); e.plazo = true; mal(e); }, ms);
+      promesa.then(function (v) { clearTimeout(t); ok(v); }, function (e) { clearTimeout(t); mal(e); });
+    });
+  }
+
+  // El modelo (~3 MB) se descarga aquí y no dentro de Tesseract: así se puede CANCELAR si se atasca
+  // (una descarga colgada dentro del worker no se puede abortar y bloquea las siguientes a la misma
+  // URL). Al reintentar se usa además otra URL (?r=…) y cache: 'no-store' como segunda barrera.
+  function descargarModelo(intento) {
+    var url = VENDOR + 'ocr/eng.traineddata.gz?v=' + VERSION + (intento ? '&r=' + intento + '-' + Date.now() : '');
+    var ctrl = new AbortController();
+    var vigia = null;
+    var rearmar = function () { clearTimeout(vigia); vigia = setTimeout(function () { ctrl.abort(); }, PLAZO_LECTOR); };
+    rearmar();
+    return fetch(url, { signal: ctrl.signal, cache: intento ? 'no-store' : 'default' }).then(function (res) {
+      if (!res.ok) throw new Error('No se pudo descargar el lector (HTTP ' + res.status + ').');
+      var total = Number(res.headers.get('content-length')) || 0;
+      if (!res.body || !res.body.getReader) return res.arrayBuffer().then(function (b) { return new Uint8Array(b); });
+      var lector = res.body.getReader(), partes = [], recibido = 0;
+      var leer = function () {
+        return lector.read().then(function (r) {
+          if (r.done) return;
+          rearmar(); // el plazo cuenta desde el último dato recibido: una red lenta no es un atasco
+          partes.push(r.value); recibido += r.value.length;
+          if (total) estado('Descargando el lector (solo la primera vez)… ' + Math.round(recibido * 100 / total) + '%');
+          return leer();
+        });
+      };
+      return leer().then(function () {
+        var out = new Uint8Array(recibido), pos = 0;
+        partes.forEach(function (p) { out.set(p, pos); pos += p.length; });
+        return out;
+      });
+    }).then(function (datos) { clearTimeout(vigia); return datos; }, function (e) {
+      clearTimeout(vigia);
+      if (e && e.name === 'AbortError') { var x = new Error('La descarga del lector se atascó.'); x.plazo = true; throw x; }
+      throw e;
+    });
+  }
+
+  // Caché de modelos de Tesseract 5.1.1 (idb-keyval): base "keyval-store", almacén "keyval",
+  // clave "<cachePath>/eng.traineddata". Se escribe aquí para que el lector no descargue nada.
+  var CACHE_MODELO = 'portapapeles-ocr-eng-4.0.0_best_int';
+  function idb(modo, valor) {
+    return new Promise(function (ok, mal) {
+      if (!window.indexedDB) return mal(new Error('sin IndexedDB'));
+      var rq = indexedDB.open('keyval-store');
+      rq.onupgradeneeded = function () { rq.result.createObjectStore('keyval'); };
+      rq.onerror = function () { mal(rq.error); };
+      rq.onsuccess = function () {
+        var db = rq.result, tx, r;
+        try { tx = db.transaction('keyval', modo === 'leer' ? 'readonly' : 'readwrite'); } catch (e) { db.close(); return mal(e); }
+        var st = tx.objectStore('keyval');
+        r = modo === 'leer' ? st.get(CACHE_MODELO + '/eng.traineddata') : st.put(valor, CACHE_MODELO + '/eng.traineddata');
+        tx.oncomplete = function () { db.close(); ok(r.result); };
+        tx.onerror = tx.onabort = function () { db.close(); mal(tx.error); };
+      };
+    });
+  }
+
+  function modeloEnCache() {
+    return idb('leer').then(function (v) { return !!(v && v.length > 1000000); }, function () { return false; });
+  }
+
   function obtenerWorker() {
     if (worker) return worker;
+    worker = modeloEnCache().then(function (hay) {
+      if (hay) return true;
+      estado('Descargando el lector (solo la primera vez)…');
+      return descargarModelo(0).catch(function (e) {
+        if (!e || !e.plazo) throw e;
+        estado('La descarga del lector se atascó; reintentando…');
+        return descargarModelo(1);
+      }).then(function (datos) {
+        return idb('escribir', datos).then(function () { return true; }, function () { return false; }); // sin IndexedDB: Tesseract lo descarga
+      });
+    }).then(function (enCache) {
+      return conPlazo(crearWorker(enCache), PLAZO_LECTOR).catch(function (e) {
+        if (!e || !e.plazo) throw e;
+        estado('El lector tardó en arrancar; reintentando…');
+        return conPlazo(crearWorker(enCache), PLAZO_LECTOR);
+      });
+    }).catch(function (e) {
+      worker = null;
+      if (e && e.plazo) throw new Error('No se pudo preparar el lector (conexión lenta o inestable). Toca «Otra foto» para reintentar.');
+      throw e;
+    });
+    return worker;
+  }
+
+  function crearWorker(enCache) {
     var base = new URL(VENDOR + 'ocr', location.href).href; // sin barra final: la librería añade "/archivo"
-    worker = cargarScript(VENDOR + 'ocr/tesseract.min.js?v=' + VERSION).then(function () {
+    return cargarScript(VENDOR + 'ocr/tesseract.min.js?v=' + VERSION).then(function () {
       return window.Tesseract.createWorker('eng', 1, {
         workerPath: base + '/worker.min.js?v=' + VERSION,
         corePath: base,
-        langPath: base,
+        langPath: base,      // solo si no hay IndexedDB (modo privado estricto)
         gzip: true,
+        cachePath: CACHE_MODELO,
+        cacheMethod: enCache ? 'readOnly' : 'write',
         workerBlobURL: false,
         logger: function (m) {
           if (!m || typeof m.progress !== 'number') return;
           var pct = Math.round(m.progress * 100);
-          if (/core|language|traineddata/i.test(m.status || '')) estado('Preparando el lector (solo la primera vez)… ' + pct + '%');
+          if (/core|language|traineddata/i.test(m.status || '')) estado('Preparando el lector… ' + pct + '%');
           else if (/recogniz/i.test(m.status || '')) estado('Leyendo el texto… ' + pct + '%');
         }
       });
-    }).catch(function (e) { worker = null; throw e; });
-    return worker;
+    });
   }
 
   // ---------- Imagen ----------
@@ -288,7 +382,13 @@
     else hecho(false);
   }
 
+  function marcarSecreto() {
+    var s = $('bSecreto');
+    if (s && s.getAttribute('aria-pressed') !== 'true') s.click();
+  }
+
   function alEditor(texto) {
+    marcarSecreto(); // lo que sale del escáner son contraseñas
     var ta = $('txt');
     ta.value = texto;
     ta.dispatchEvent(new Event('input', { bubbles: true }));
@@ -425,6 +525,7 @@
     }).then(function () {
       trabajando = false;
       $('fotoEscaner').value = '';
+      $('fotoGaleria').value = '';
     });
   }
 
@@ -448,10 +549,13 @@
   }
 
   function iniciar() {
-    var b = $('bEscanear'), f = $('fotoEscaner');
+    var b = $('bEscanear'), f = $('fotoEscaner'), g = $('fotoGaleria');
     if (!b || !f) return;
+    // En el celular "capture" abre directo la cámara trasera; la galería va aparte
     b.addEventListener('click', function () { f.click(); });
     f.addEventListener('change', function () { if (f.files && f.files[0]) procesar(f.files[0]); });
+    g.addEventListener('change', function () { if (g.files && g.files[0]) procesar(g.files[0]); });
+    $('escGaleria').addEventListener('click', function () { g.click(); });
     $('escCerrar').addEventListener('click', cerrarPanel);
     $('escOtra').addEventListener('click', function () { f.click(); });
     // En el PC: pegar una captura o foto con Ctrl+V la escanea

@@ -1,4 +1,4 @@
-/* Portapapeles personal · frontend estático (GitHub Pages) · version 20261201-clip5
+/* Portapapeles personal · frontend estático (GitHub Pages) · version 20261201-clip6
  * Acceso: operador + PIN de Match Equipos (Supabase). Al Apps Script solo viaja el token de sesión,
  * por POST text/plain (sin preflight CORS). Cada operador ve únicamente sus entradas.
  * Regla: los datos del usuario nunca se insertan como HTML; todo el DOM se construye
@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '20261201-clip5';
+  var VERSION = '20261201-clip6';
   var CFG = window.PORTAPAPELES_CONFIG || {};
   var API_URL = String(CFG.API_URL || '').trim();
   var SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
@@ -39,6 +39,7 @@
   var timer = null;
   var toastTimer = null;
   var copiada = null;          // id de la última entrada copiada (marca "por aquí voy")
+  var VER_SECRETO_MS = 15000;  // tiempo que una entrada secreta queda visible tras "Ver"
 
   var fmtHora = new Intl.DateTimeFormat('es', { hour: '2-digit', minute: '2-digit' });
   var fmtHoraSeg = new Intl.DateTimeFormat('es', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -468,7 +469,9 @@
   function tarjeta(it) {
     var id = String(it.id);
     var art = document.createElement('article');
-    art.className = 'item' + (it.fijado ? ' fijada' : '') + (id === copiada ? ' copiada' : '');
+    var secreto = it.secreto === true;
+    art.className = 'item' + (it.fijado ? ' fijada' : '') + (id === copiada ? ' copiada' : '') + (secreto ? ' secreta' : '');
+    if (secreto) art.dataset.caduca = String(it.caduca || '');
     art.dataset.id = id;
     var fecha = fechaLegible(it.fecha);
 
@@ -514,9 +517,42 @@
       chip.textContent = '📌 Fijada';
       info.appendChild(chip);
     }
+    if (secreto) {
+      var chipS = document.createElement('span');
+      chipS.className = 'chip-secreto';
+      chipS.textContent = textoCaduca(it.caduca);
+      info.appendChild(chipS);
+    }
 
     var acc = document.createElement('div');
     acc.className = 'acc';
+    var pre = document.createElement('pre');
+    pre.className = 'txt';
+    if (secreto) {
+      var texto = String(it.texto);
+      var oculto = function () { pre.classList.add('oculto'); pre.textContent = '●'.repeat(Math.min(texto.length, 40)) + '  (' + texto.length + ')'; bv.textContent = 'Ver'; bv.setAttribute('aria-pressed', 'false'); };
+      var bv = boton('Ver', 'btn sec', 'ver', 'Ver entrada secreta de ' + fecha);
+      bv.addEventListener('click', function () {
+        clearTimeout(bv._t);
+        if (bv.getAttribute('aria-pressed') === 'true') { oculto(); return; }
+        pre.classList.remove('oculto');
+        pre.textContent = texto;
+        bv.textContent = 'Ocultar';
+        bv.setAttribute('aria-pressed', 'true');
+        bv._t = setTimeout(oculto, VER_SECRETO_MS);
+      });
+      var bcs = boton('Copiar', 'btn sec', 'copiar', 'Copiar y borrar entrada secreta de ' + fecha);
+      bcs.addEventListener('click', function () {
+        copiar(texto, bcs, null, function () { borrarIds([id], 'Copiada y borrada del servidor'); });
+      });
+      var bbs = boton('Borrar', 'btn peligro', 'borrar', 'Borrar entrada secreta de ' + fecha);
+      bbs.addEventListener('click', function () { pedirBorrar(id, bbs, fecha); });
+      acc.append(bv, bcs, bbs);
+      meta.append(marca, info, acc);
+      oculto();
+      art.append(meta, pre);
+      return art;
+    }
     var bf = boton(it.fijado ? 'Desfijar' : 'Fijar', 'btn sec', 'fijar', (it.fijado ? 'Desfijar' : 'Fijar') + ' entrada de ' + fecha);
     bf.setAttribute('aria-pressed', it.fijado ? 'true' : 'false');
     bf.addEventListener('click', function () { fijar(id, !it.fijado, bf); });
@@ -552,7 +588,7 @@
     var ref = cont.firstChild;
     lista.forEach(function (it) {
       var id = String(it.id);
-      var huella = String(it.fecha) + '\u0000' + (it.fijado ? '1' : '0') + '\u0000' + String(it.texto);
+      var huella = String(it.fecha) + '\u0000' + (it.fijado ? '1' : '0') + '\u0000' + (it.secreto ? String(it.caduca) : '') + '\u0000' + String(it.texto);
       var el = nodos.get(id);
       if (el && huellas.get(el) !== huella) {
         if (el === ref) ref = ref.nextSibling;
@@ -673,11 +709,12 @@
   }
 
   // ---------- Acciones por entrada ----------
-  function copiar(texto, btn, id) {
+  function copiar(texto, btn, id, alCopiar) {
     var original = btn.textContent;
     function listo(ok) {
       clearTimeout(btn._t);
       if (ok && id) marcarCopiada(id);
+      if (ok && alCopiar) alCopiar();
       btn.textContent = ok ? 'Copiado ✓' : 'No se pudo';
       btn.classList.toggle('ok-flash', ok);
       btn._t = setTimeout(function () {
@@ -753,6 +790,43 @@
     });
   }
 
+  // Borrado directo (sin doble toque): lo usa "copiar" en las entradas secretas
+  function borrarIds(ids, mensaje) {
+    return mutar('borrar', { ids: ids }).then(function (r) {
+      if (!sesion) return;
+      if (r.ok) { pintar(r.items); marcarActualizado(); limpiarError(); toast(mensaje); return; }
+      if (r.code === 'SESION') { sesionVencida(r); return; }
+      toast('Copiada, pero no se pudo borrar: bórrala a mano');
+    }, function (e) {
+      mostrarFalloRed(e);
+      toast('Copiada, pero sin conexión no se borró: bórrala a mano');
+    });
+  }
+
+  function textoCaduca(iso) {
+    var ms = Date.parse(iso) - Date.now();
+    if (!(ms > 0)) return '🔒 Secreto · caducada';
+    var min = Math.ceil(ms / 60000);
+    return '🔒 Secreto · se borra en ' + min + ' min';
+  }
+
+  // Cada 15 s: actualiza el contador y retira de la vista las secretas caducadas (el servidor ya las purga)
+  function vigilarSecretos() {
+    var quitadas = false;
+    nodos.forEach(function (el, k) {
+      if (!el.dataset.caduca) return;
+      if (!(Date.parse(el.dataset.caduca) > Date.now())) {
+        el.remove(); nodos.delete(k); quitadas = true;
+        items = items.filter(function (it) { return String(it.id) !== k; });
+        seleccion.delete(k);
+        return;
+      }
+      var chip = el.querySelector('.chip-secreto');
+      if (chip) chip.textContent = textoCaduca(el.dataset.caduca);
+    });
+    if (quitadas) { firma = null; actualizarBarra(); if (!items.length) mensajeLista('Aún no hay entradas. Lo que guardes aparecerá aquí y en tus otros dispositivos.', 'vacio'); }
+  }
+
   function fijar(id, fijo, btn) {
     btn.disabled = true;
     mutar('fijar', { id: id, fijo: fijo }).then(function (r) {
@@ -782,16 +856,19 @@
     if (!texto.trim()) { toast('Escribe algo primero'); area.focus(); return; }
     if (texto.length > MAX_CHARS) { toast('Máximo ' + fmtNum.format(MAX_CHARS) + ' caracteres'); return; }
     if (navigator.onLine === false) { actualizarRed(); toast('Sin conexión: no se guardó'); return; }
+    var bs = $('bSecreto');
+    var secreto = !!bs && bs.getAttribute('aria-pressed') === 'true';
     b.disabled = true;
     b.textContent = 'Guardando…';
-    mutar('guardar', { texto: texto }).then(function (r) {
+    mutar('guardar', { texto: texto, secreto: secreto }).then(function (r) {
       if (!sesion) return;
       if (r.ok) {
         if (area.value === texto) { area.value = ''; contar(); }
+        if (secreto) ponerSecreto(false);
         pintar(r.items);
         marcarActualizado();
         limpiarError();
-        toast('Guardado');
+        toast(secreto ? 'Guardado como secreto: se borra al copiarlo o en 10 min' : 'Guardado');
         return;
       }
       if (r.code === 'SESION') { sesionVencida(r); return; }
@@ -801,7 +878,7 @@
       toast(e.tipo === 'timeout' ? 'El servidor tardó demasiado; revisa si se guardó' : 'Sin conexión: no se guardó');
     }).then(function () {
       b.disabled = false;
-      b.textContent = 'Guardar';
+      b.textContent = $('bSecreto').getAttribute('aria-pressed') === 'true' ? 'Guardar secreto' : 'Guardar';
     });
   }
 
@@ -809,6 +886,14 @@
   $('fLogin').addEventListener('submit', function (e) { e.preventDefault(); entrar(); });
   $('bOperadores').addEventListener('click', function () { $('errLogin').textContent = ''; cargarOperadores(); });
   $('bGuardar').addEventListener('click', guardar);
+  function ponerSecreto(si) {
+    var bs = $('bSecreto');
+    bs.setAttribute('aria-pressed', si ? 'true' : 'false');
+    bs.classList.toggle('activo', si);
+    $('bGuardar').textContent = si ? 'Guardar secreto' : 'Guardar';
+  }
+  $('bSecreto').addEventListener('click', function () { ponerSecreto($('bSecreto').getAttribute('aria-pressed') !== 'true'); });
+  setInterval(vigilarSecretos, 15000);
   $('txt').addEventListener('input', contar);
   $('txt').addEventListener('keydown', function (e) {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); guardar(); }
@@ -824,7 +909,9 @@
     marcarCasillas();
   });
   $('bSelCopiar').addEventListener('click', function () {
-    if (seleccion.size) copiar(textoSeleccionado(), $('bSelCopiar'));
+    if (!seleccion.size) return;
+    var secretas = items.filter(function (it) { return it.secreto && seleccion.has(String(it.id)); }).map(function (it) { return String(it.id); });
+    copiar(textoSeleccionado(), $('bSelCopiar'), null, secretas.length ? function () { borrarIds(secretas, 'Copiadas; las secretas se borraron'); } : null);
   });
   $('bSelBorrar').addEventListener('click', borrarSeleccion);
   $('bSalir').addEventListener('click', function () {

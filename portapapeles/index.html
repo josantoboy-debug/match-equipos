@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="es" data-portapapeles-version="20261201-clip5" data-nav-version="20261201-appnav2">
+<html lang="es" data-portapapeles-version="20261201-clip6" data-nav-version="20261201-appnav2">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -8,17 +8,17 @@
   <meta name="theme-color" content="#090d14">
   <meta name="robots" content="noindex,nofollow">
   <meta name="referrer" content="no-referrer">
-  <meta name="portapapeles-version" content="20261201-clip5">
+  <meta name="portapapeles-version" content="20261201-clip6">
   <meta name="app-navigation-version" content="20261201-appnav2">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Portapapeles">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Portapapeles</title>
-  <link rel="manifest" href="manifest.json?v=20261201-clip5">
+  <link rel="manifest" href="manifest.json?v=20261201-clip6">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="portapapeles.css?v=20261201-clip5">
+  <link rel="stylesheet" href="portapapeles.css?v=20261201-clip6">
 </head>
 <body>
 <div id="banner" class="banner" role="status" aria-live="polite" hidden>
@@ -70,16 +70,19 @@
       <div class="fila">
         <span id="contador" class="mut">0 / 50.000</span>
         <span class="atajo mut" aria-hidden="true">Ctrl/⌘ + Enter</span>
+        <button id="bSecreto" class="btn sec" type="button" aria-pressed="false" title="Se borra del servidor al copiarlo o a los 10 minutos; se muestra oculto">🔒 Secreto</button>
         <button id="bEscanear" class="btn sec" type="button" aria-controls="panelEscaner" aria-expanded="false" title="Foto de la etiqueta del módem (en el PC también puedes pegar una imagen con Ctrl+V)">📷 Escanear</button>
         <button id="bGuardar" class="btn pri" type="button">Guardar</button>
       </div>
-      <input id="fotoEscaner" type="file" accept="image/*" hidden>
+      <input id="fotoEscaner" type="file" accept="image/*" capture="environment" hidden>
+      <input id="fotoGaleria" type="file" accept="image/*" hidden>
     </div>
     <section id="panelEscaner" class="card escaner" hidden aria-labelledby="tEscaner">
       <div class="fila esc-top">
         <h2 id="tEscaner">Escáner de etiqueta</h2>
         <div class="acc">
-          <button id="escOtra" class="btn sec" type="button">Otra foto</button>
+          <button id="escOtra" class="btn sec" type="button">📷 Otra foto</button>
+          <button id="escGaleria" class="btn sec" type="button">🖼️ Galería</button>
           <button id="escCerrar" class="btn sec" type="button">Cerrar</button>
         </div>
       </div>
@@ -111,13 +114,13 @@
     </div>
   </section>
 
-  <footer class="pie">Portapapeles personal · v20261201-clip5</footer>
+  <footer class="pie">Portapapeles personal · v20261201-clip6</footer>
 </main>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-<script src="portapapeles-config.js?v=20261201-clip5"></script>
-<script src="portapapeles.js?v=20261201-clip5"></script>
-<script src="escaner.js?v=20261201-clip5"></script>
+<script src="portapapeles-config.js?v=20261201-clip6"></script>
+<script src="portapapeles.js?v=20261201-clip6"></script>
+<script src="escaner.js?v=20261201-clip6"></script>
 </body>
 </html>
