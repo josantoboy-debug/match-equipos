@@ -1,0 +1,121 @@
+name: Admin nav link gate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'admin-nav-link.js'
+      - 'index.html'
+      - 'cloud-operator-bridge.js'
+      - '.github/workflows/admin-nav-link-gate.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  admin-nav-link:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Syntax and references
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check admin-nav-link.js
+          grep -F 'admin-nav-link.js?v=20261201-adminnav1' index.html
+          grep -F 'https://josantoboy-debug.github.io/match-equipos/admin-reset-pin.html' admin-nav-link.js
+          if grep -F 'innerHTML' admin-nav-link.js; then
+            echo 'Build the link with createElement/textContent'
+            exit 1
+          fi
+
+      - name: Install browser test dependency
+        run: npm install --no-save --no-package-lock puppeteer-core@24.16.0
+
+      - name: Start local application
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m http.server 4177 --bind 127.0.0.1 > /tmp/admin-nav-http.log 2>&1 &
+          for _ in {1..30}; do
+            if curl -fsS http://127.0.0.1:4177/ >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/admin-nav-http.log
+          exit 1
+
+      - name: Admin link visible only for admin sessions
+        shell: bash
+        run: |
+          cat > /tmp/admin-nav-smoke.cjs <<'NODE'
+          const assert=require('assert');
+          const puppeteer=require(process.cwd()+'/node_modules/puppeteer-core');
+          const ADMIN_URL='https://josantoboy-debug.github.io/match-equipos/admin-reset-pin.html';
+          const admin={id:'00000000-0000-4000-8000-000000000001',name:'Admin Prueba',role:'admin',active:true,version:1};
+          const oper={id:'00000000-0000-4000-8000-000000000002',name:'Operador Prueba',role:'operator',active:true,version:1};
+          const viewports=[{name:'desktop',width:1366,height:768},{name:'tablet',width:768,height:1024},{name:'mobile',width:390,height:844}];
+          const scenarios=[
+            {name:'sin-sesion',who:null,expired:false,expect:false},
+            {name:'operador',who:oper,expired:false,expect:false},
+            {name:'admin',who:admin,expired:false,expect:true},
+            {name:'admin-vencido',who:admin,expired:true,expect:false}
+          ];
+          async function run(browser,viewport,sc){
+            const context=await browser.createBrowserContext();
+            const page=await context.newPage();
+            await page.setViewport({width:viewport.width,height:viewport.height,deviceScaleFactor:1});
+            const errors=[];
+            page.on('pageerror',e=>errors.push(String(e)));
+            await page.setRequestInterception(true);
+            page.on('request',request=>{
+              const url=request.url();
+              const h={'access-control-allow-origin':'*','access-control-allow-headers':'apikey,content-type','access-control-allow-methods':'POST,OPTIONS'};
+              if(request.method()==='OPTIONS'&&url.startsWith('https://yvlayxmhcngdqribcmkh.supabase.co/')) return request.respond({status:204,headers:h});
+              if(url.includes('/rpc/core_list_operators_service')) return request.respond({status:200,contentType:'application/json',headers:h,body:JSON.stringify({ok:true,bootstrapped:true,operators:[admin,oper]})});
+              if(url.includes('/rpc/core_validate_session_service')) return request.respond({status:200,contentType:'application/json',headers:h,body:JSON.stringify(sc.who?{ok:true,operator:sc.who}:{ok:false,code:'INVALID_SESSION'})});
+              if(/^https:\/\/(?:cdn\.jsdelivr\.net|cdn\.sheetjs\.com)/.test(url)) return request.respond({status:200,contentType:'application/javascript',body:'window.XLSX=window.XLSX||{};'});
+              if(url.startsWith('https://yvlayxmhcngdqribcmkh.supabase.co/')) return request.respond({status:200,contentType:'application/json',headers:h,body:'{"ok":true}'});
+              return request.continue();
+            });
+            if(sc.who){
+              const expiresAt=new Date(Date.now()+(sc.expired?-60000:3600000)).toISOString();
+              await page.evaluateOnNewDocument((who,expiresAt)=>{
+                if(sessionStorage.getItem('__seeded'))return;
+                sessionStorage.setItem('__seeded','1');
+                sessionStorage.setItem('matchEquipos.cloudOperatorSession.v1',JSON.stringify({token:'TEST_TOKEN_NOT_REAL',expiresAt,operator:who,offline:false,savedAt:new Date().toISOString()}));
+                sessionStorage.setItem('matchEquipos.activeOperator.v1',who.id);
+              },sc.who,expiresAt);
+            }
+            await page.goto(`http://127.0.0.1:4177/?adminnav=${viewport.name}-${sc.name}`,{waitUntil:'domcontentloaded',timeout:15000});
+            await page.waitForFunction(()=>window.__MATCH_CLOUD_AUTH_READY__===true,{timeout:8000});
+            await new Promise(r=>setTimeout(r,400));
+            const state=await page.evaluate(()=>{
+              const nav=document.querySelector('.app-suite-nav'); const rect=nav.getBoundingClientRect();
+              const link=document.getElementById('appSuiteAdminLink');
+              const lr=link?.getBoundingClientRect();
+              return {count:document.querySelectorAll('.app-suite-link').length,href:link?.href||null,text:link?.textContent||null,
+                fits:rect.left>=-1&&rect.right<=innerWidth+1&&(!lr||(lr.left>=-1&&lr.right<=innerWidth+1&&lr.width>0)),
+                overflow:document.documentElement.scrollWidth>innerWidth+1};
+            });
+            assert.strictEqual(state.count,sc.expect?4:3,`${viewport.name}/${sc.name} count`);
+            if(sc.expect){
+              assert.strictEqual(state.href,ADMIN_URL); assert.strictEqual(state.text,'AAdministración');
+              // Al cerrar la sesión el enlace desaparece sin recargar
+              await page.evaluate(()=>{sessionStorage.removeItem('matchEquipos.cloudOperatorSession.v1');window.dispatchEvent(new Event('focus'));});
+              assert.strictEqual(await page.$('#appSuiteAdminLink'),null,`${viewport.name} link removed after logout`);
+            }
+            assert.strictEqual(state.fits,true,`${viewport.name}/${sc.name} fits`);
+            assert.strictEqual(state.overflow,false,`${viewport.name}/${sc.name} overflow`);
+            assert.deepStrictEqual(errors,[]);
+            await context.close();
+          }
+          (async()=>{
+            const browser=await puppeteer.launch({headless:true,executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',args:['--no-sandbox','--disable-setuid-sandbox']});
+            for(const viewport of viewports) for(const sc of scenarios) await run(browser,viewport,sc);
+            await browser.close();
+            console.log('ADMIN_NAV_LINK_GATE_OK');
+          })().catch(e=>{console.error(e);process.exit(1);});
+          NODE
+          node /tmp/admin-nav-smoke.cjs
