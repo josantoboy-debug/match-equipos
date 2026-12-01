@@ -30,10 +30,16 @@ jobs:
         run: |
           set -euo pipefail
           node --check admin-reset-pin.js
-          grep -F 'admin-reset-pin.js?v=20260831-2' admin-reset-pin.html
+          grep -F 'admin-reset-pin.js?v=20261201-users1' admin-reset-pin.html
           grep -F '/functions/v1/operator-api' admin-reset-pin.js
           grep -F "api('reset_pin'" admin-reset-pin.js
           grep -F "api('emergency_reset_pin'" admin-reset-pin.js
+          grep -F "api('update_operator'" admin-reset-pin.js
+          grep -F "api('admin_list'" admin-reset-pin.js
+          if grep -F 'innerHTML' admin-reset-pin.js; then
+            echo 'User data must be rendered with textContent, not innerHTML'
+            exit 1
+          fi
           grep -F 'sb_publishable_' admin-reset-pin.js
           if grep -F '/rest/v1/rpc/core_admin_reset_pin_service' admin-reset-pin.js; then
             echo 'Privileged reset RPC must not be called directly by browser code'
@@ -60,7 +66,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m http.server 4176 --bind 127.0.0.1 > /tmp/admin-pin-http.log 2>&1 &
-          for i in {1..30}; do
+          for _ in {1..30}; do
             curl -fsS http://127.0.0.1:4176/admin-reset-pin.html >/dev/null && exit 0
             sleep 1
           done
@@ -82,7 +88,9 @@ jobs:
             for(const viewport of viewports){
               const page=await browser.newPage();
               await page.setViewport({width:viewport.width,height:viewport.height,deviceScaleFactor:1});
-              const pageErrors=[],consoleErrors=[]; let resetPayload=null,recoveryPayload=null;
+              const pageErrors=[],consoleErrors=[]; let resetPayload=null,recoveryPayload=null; const updates=[];
+              const admin2={id:'00000000-0000-4000-8000-000000000003',name:'Admin <b>Dos</b>',role:'admin',active:true,version:1};
+              const db=[{...admin},{...user},{...admin2}];
               page.on('pageerror',e=>pageErrors.push(String(e)));
               page.on('console',m=>{if(m.type()==='error')consoleErrors.push(m.text());});
               page.on('dialog',d=>d.accept());
@@ -94,6 +102,18 @@ jobs:
                 let body={}; try{body=JSON.parse(request.postData()||'{}')}catch{}
                 const token=request.headers()['x-operator-session']||'';
                 if(body.action==='list') return request.respond({status:200,headers,body:JSON.stringify({ok:true,operators:[admin,user]})});
+                if(body.action==='admin_list'){
+                  if(token!==TEST_TOKEN) return request.respond({status:403,headers,body:JSON.stringify({ok:false,code:'FORBIDDEN'})});
+                  return request.respond({status:200,headers,body:JSON.stringify({ok:true,operators:db})});
+                }
+                if(body.action==='update_operator'){
+                  updates.push({body,token});
+                  if(token!==TEST_TOKEN) return request.respond({status:200,headers,body:JSON.stringify({ok:false,code:'FORBIDDEN'})});
+                  if(body.operator_id===admin2.id&&body.active===false) return request.respond({status:200,headers,body:JSON.stringify({ok:false,code:'LAST_ADMIN'})});
+                  const row=db.find(o=>o.id===body.operator_id); if(!row) return request.respond({status:200,headers,body:JSON.stringify({ok:false,code:'NOT_FOUND'})});
+                  row.active=body.active; row.version++;
+                  return request.respond({status:200,headers,body:JSON.stringify({ok:true,operator:row})});
+                }
                 if(body.action==='login'){
                   const ok=body.operator_id===admin.id&&body.pin===TEST_ADMIN_PIN&&body.app_name==='admin';
                   return request.respond({status:200,headers,body:JSON.stringify(ok?{ok:true,token:TEST_TOKEN,operator:admin}:{ok:false,code:'INVALID_PIN',remaining_attempts:4})});
@@ -125,6 +145,39 @@ jobs:
               await page.select('#targetOperator',user.id); await page.type('#newPin',TEST_NEW_PIN); await page.type('#confirmPin',TEST_NEW_PIN); await page.click('#resetPinBtn');
               await page.waitForFunction(()=>document.querySelector('#status')?.dataset.type==='success',{timeout:5000});
               assert.strictEqual(resetPayload.token,TEST_TOKEN); assert.strictEqual(resetPayload.body.action,'reset_pin'); assert.strictEqual(resetPayload.body.operator_id,user.id); assert.strictEqual(resetPayload.body.new_pin,TEST_NEW_PIN);
+
+              // Panel de usuarios: lista completa, propia cuenta sin botón, nombre con HTML mostrado como texto
+              await page.waitForFunction(()=>document.querySelectorAll('#usersList li').length===3,{timeout:5000});
+              state=await page.evaluate(()=>({hidden:document.querySelector('#usersPanel').hidden,
+                own:document.querySelector('#usersList li[data-id="00000000-0000-4000-8000-000000000001"]')?.innerText.includes('Tu cuenta'),
+                ownButton:!!document.querySelector('#usersList li[data-id="00000000-0000-4000-8000-000000000001"] button'),
+                bold:!!document.querySelector('#usersList b'), rawName:document.querySelector('#usersList').textContent.includes('Admin <b>Dos</b>')}));
+              assert.deepStrictEqual(state,{hidden:false,own:true,ownButton:false,bold:false,rawName:true});
+              const sel=id=>`#usersList li[data-id="${id}"] button`;
+              // Primer toque solo pide confirmación
+              await page.click(sel(user.id));
+              assert.strictEqual(updates.length,0);
+              assert.ok((await page.$eval(sel(user.id),b=>b.textContent)).includes('¿Desactivar'));
+              // Segundo toque desactiva
+              await page.click(sel(user.id));
+              await page.waitForFunction(id=>document.querySelector(`#usersList li[data-id="${id}"]`)?.classList.contains('inactivo'),{timeout:5000},user.id);
+              assert.deepStrictEqual(updates.at(-1),{body:{action:'update_operator',operator_id:user.id,active:false},token:TEST_TOKEN});
+              state=await page.evaluate(id=>({btn:document.querySelector(`#usersList li[data-id="${id}"] button`)?.textContent,inSelect:[...document.querySelector('#targetOperator').options].some(o=>o.value===id),msg:document.querySelector('#usersStatus').dataset.type}),user.id);
+              assert.deepStrictEqual(state,{btn:'Reactivar',inSelect:false,msg:'success'});
+              // La confirmación caduca
+              await page.click(sel(admin2.id)); await new Promise(r=>setTimeout(r,4300));
+              assert.strictEqual(await page.$eval(sel(admin2.id),b=>b.textContent),'Desactivar');
+              // Error del servidor (último admin) visible y sin cambios
+              await page.click(sel(admin2.id)); await page.click(sel(admin2.id));
+              await page.waitForFunction(()=>document.querySelector('#usersStatus')?.dataset.type==='error',{timeout:5000});
+              assert.ok((await page.$eval('#usersStatus',n=>n.textContent)).includes('sin administradores'));
+              assert.strictEqual(await page.$eval(`#usersList li[data-id="${admin2.id}"]`,n=>n.classList.contains('inactivo')),false);
+              // Reactivar: un solo toque
+              await page.click(sel(user.id));
+              await page.waitForFunction(id=>!document.querySelector(`#usersList li[data-id="${id}"]`)?.classList.contains('inactivo'),{timeout:5000},user.id);
+              assert.deepStrictEqual(updates.at(-1).body,{action:'update_operator',operator_id:user.id,active:true});
+              assert.ok(await page.$eval('#targetOperator',(s,id)=>[...s.options].some(o=>o.value===id),user.id));
+              assert.ok(updates.every(u=>u.token===TEST_TOKEN));
               state=await page.evaluate(()=>({local:localStorage.length,session:sessionStorage.length,tokenVisible:document.body.innerText.includes('TEST_TOKEN_NOT_REAL'),overflow:document.documentElement.scrollWidth>innerWidth}));
               assert.deepStrictEqual(state,{local:0,session:0,tokenVisible:false,overflow:false});
               assert.deepStrictEqual(pageErrors,[]); assert.deepStrictEqual(consoleErrors,[]);

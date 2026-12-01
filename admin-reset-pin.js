@@ -10,6 +10,8 @@
   let adminToken = null;
   let adminOperator = null;
   let busy = false;
+  let confirmTimer = null;
+  const CONFIRM_MS = 4000;
   const $ = selector => document.querySelector(selector);
 
   const messages = {
@@ -24,7 +26,11 @@
     INVALID_RECOVERY_CODE: 'El código de recuperación no es válido.',
     RECOVERY_NOT_AVAILABLE: 'No hay una recuperación de emergencia habilitada o ya expiró.',
     RECOVERY_LOCKED: 'La recuperación está bloqueada temporalmente por intentos fallidos.',
-    ADMIN_UNAVAILABLE: 'El administrador de recuperación ya no está disponible.'
+    ADMIN_UNAVAILABLE: 'El administrador de recuperación ya no está disponible.',
+    SELF_DEACTIVATION: 'No puedes desactivar ni quitar permisos a tu propia cuenta.',
+    LAST_ADMIN: 'No se puede dejar el sistema sin administradores activos.',
+    INVALID_INPUT: 'Datos del usuario no válidos.',
+    NAME_EXISTS: 'Ya existe un usuario con ese nombre.'
   };
 
   function setStatus(text, type = 'neutral') {
@@ -40,6 +46,7 @@
       const button = $(selector);
       if (button) button.disabled = busy;
     });
+    document.querySelectorAll('#usersList button').forEach(button => { button.disabled = busy; });
   }
 
   function errorMessage(result, fallback = 'No se pudo completar la operación.') {
@@ -111,6 +118,108 @@
     $('#resetPinBtn').disabled=!authenticated||busy;
     $('#logoutBtn').hidden=!authenticated;
     $('#refreshBtn').hidden=!authenticated;
+    $('#usersPanel').hidden=!authenticated;
+    if (!authenticated) { $('#usersList')?.replaceChildren(); setUsersStatus(''); }
+  }
+
+  function setUsersStatus(text, type = 'neutral') {
+    const node = $('#usersStatus');
+    if (!node) return;
+    node.textContent = text || '';
+    node.dataset.type = type;
+  }
+
+  function dropAdminSession() {
+    adminToken=null; adminOperator=null; showAdminPanel(false);
+  }
+
+  function renderUsers() {
+    const list = $('#usersList');
+    if (!list) return;
+    const sorted = operators.slice().sort((a,b)=>(a.active===false)-(b.active===false)||String(a.name).localeCompare(String(b.name),'es'));
+    list.replaceChildren(...sorted.map(operator => {
+      const inactive = operator.active === false;
+      const item = document.createElement('li');
+      item.className = 'user' + (inactive ? ' inactivo' : '');
+      item.dataset.id = operator.id;
+      const info = document.createElement('span'); info.className = 'user-info';
+      const name = document.createElement('span'); name.className = 'user-name'; name.textContent = operator.name;
+      const role = document.createElement('span'); role.className = 'chip' + (operator.role === 'admin' ? ' admin' : ''); role.textContent = operator.role === 'admin' ? 'Admin' : 'Operador';
+      info.append(name, role);
+      if (inactive) { const off = document.createElement('span'); off.className = 'chip off'; off.textContent = 'Desactivado'; info.append(off); }
+      item.append(info);
+      if (adminOperator && operator.id === adminOperator.id) {
+        const me = document.createElement('span'); me.className = 'yo'; me.textContent = 'Tu cuenta';
+        item.append(me);
+      } else {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = inactive ? 'secondary' : 'danger';
+        button.dataset.accion = inactive ? 'reactivar' : 'desactivar';
+        button.textContent = inactive ? 'Reactivar' : 'Desactivar';
+        button.setAttribute('aria-label', `${button.textContent} a ${operator.name}`);
+        button.disabled = busy;
+        item.append(button);
+      }
+      return item;
+    }));
+  }
+
+  async function loadUsers() {
+    if (!adminToken) return;
+    setUsersStatus('Cargando usuarios…');
+    try {
+      const result = await api('admin_list', {}, {token: adminToken});
+      if (!result?.ok) {
+        if (result?.code === 'FORBIDDEN' || result?.code === 'INVALID_SESSION' || result?.code === 'SESSION_REQUIRED') { dropAdminSession(); setStatus(errorMessage(result), 'error'); return; }
+        throw new Error(errorMessage(result, 'No se pudieron cargar los usuarios.'));
+      }
+      operators = Array.isArray(result.operators) ? result.operators : [];
+      const target = $('#targetOperator'); const previous = target?.value;
+      renderOperatorLists();
+      if (previous && operators.some(op => op.id === previous && op.active !== false)) target.value = previous;
+      renderUsers();
+      setUsersStatus('');
+    } catch (error) {
+      setUsersStatus(error?.message || 'No se pudieron cargar los usuarios.', 'error');
+    }
+  }
+
+  function resetConfirm() {
+    clearTimeout(confirmTimer); confirmTimer = null;
+    document.querySelectorAll('#usersList button.confirmando').forEach(button => {
+      button.classList.remove('confirmando'); button.textContent = 'Desactivar';
+    });
+  }
+
+  async function onUsersClick(event) {
+    const button = event.target.closest('#usersList button[data-accion]');
+    if (!button || busy || !adminToken) return;
+    const id = button.closest('li')?.dataset.id;
+    const target = operators.find(op => op.id === id);
+    if (!target) return;
+    const activate = button.dataset.accion === 'reactivar';
+    if (!activate && !button.classList.contains('confirmando')) {
+      resetConfirm();
+      button.classList.add('confirmando');
+      button.textContent = `¿Desactivar a ${target.name}?`;
+      confirmTimer = setTimeout(resetConfirm, CONFIRM_MS);
+      return;
+    }
+    resetConfirm();
+    setBusy(true); setUsersStatus(`${activate ? 'Reactivando' : 'Desactivando'} a ${target.name}…`);
+    try {
+      const result = await api('update_operator', {operator_id: target.id, active: activate}, {token: adminToken});
+      if (!result?.ok) {
+        if (result?.code === 'FORBIDDEN' || result?.code === 'INVALID_SESSION' || result?.code === 'SESSION_REQUIRED') { dropAdminSession(); setStatus(errorMessage(result), 'error'); return; }
+        throw new Error(errorMessage(result));
+      }
+      setBusy(false);
+      await loadUsers();
+      setUsersStatus(activate ? `${target.name} fue reactivado. Si no recuerda su PIN, restablécelo arriba.` : `${target.name} fue desactivado y sus sesiones se cerraron.`, 'success');
+    } catch (error) {
+      setUsersStatus(error?.message || 'No se pudo actualizar el usuario.', 'error');
+    } finally { setBusy(false); renderUsers(); }
   }
 
   async function adminLogin() {
@@ -129,6 +238,7 @@
       }
       adminToken=result.token; adminOperator=result.operator; $('#adminPin').value=''; showAdminPanel(true);
       setStatus(`Sesión administrativa activa: ${adminOperator.name}.`,'success');
+      loadUsers();
     } catch(error) {
       adminToken=null; adminOperator=null; $('#adminPin')?.select(); setStatus(error?.message||'No se pudo iniciar la sesión administrativa.','error');
     } finally { setBusy(false); }
@@ -143,11 +253,8 @@
   async function refreshOperators() {
     if (busy) return; setBusy(true);
     try {
-      const result=await api('list'); if (!result?.ok) throw new Error(errorMessage(result));
-      operators=Array.isArray(result.operators)?result.operators:[];
-      const target=$('#targetOperator'); const previous=target?.value; renderOperatorLists();
-      if (previous&&operators.some(op=>op.id===previous&&op.active!==false)) target.value=previous;
-      target.disabled=false; $('#resetPinBtn').disabled=false; setStatus('Lista de operadores actualizada.','success');
+      setBusy(false); await loadUsers(); if (!adminToken) return;
+      const target=$('#targetOperator'); target.disabled=false; $('#resetPinBtn').disabled=false; setStatus('Lista de operadores actualizada.','success');
     } catch(error) { setStatus(error?.message||'No se pudo actualizar la lista.','error'); }
     finally { setBusy(false); }
   }
@@ -204,6 +311,7 @@
     $('#emergencyResetBtn')?.addEventListener('click',emergencyReset);
     $('#logoutBtn')?.addEventListener('click',()=>logout());
     $('#refreshBtn')?.addEventListener('click',refreshOperators);
+    $('#usersList')?.addEventListener('click',onUsersClick);
     $('#adminPin')?.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();adminLogin();}});
     $('#confirmPin')?.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();resetPin();}});
     $('#recoveryPinConfirm')?.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();emergencyReset();}});
