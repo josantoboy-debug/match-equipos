@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="es" data-portapapeles-version="20261201-clip1">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://script.google.com https://script.googleusercontent.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#090d14" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f4f6fa" media="(prefers-color-scheme: light)">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta name="portapapeles-version" content="20261201-clip1">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Portapapeles">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Portapapeles</title>
+  <link rel="manifest" href="manifest.json?v=20261201-clip1">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="portapapeles.css?v=20261201-clip1">
+</head>
+<body>
+<div id="banner" class="banner" role="status" aria-live="polite" hidden>
+  <span id="bannerTexto"></span>
+  <button id="bReintentar" class="btn sec" type="button" hidden>Reintentar</button>
+</div>
+
+<main class="wrap">
+  <header class="top">
+    <div class="marca">
+      <img src="icons/icon-192.png" alt="" width="40" height="40">
+      <div><h1>Portapapeles</h1><p class="sub">PC ⇄ celular</p></div>
+    </div>
+    <button id="bSalir" class="btn sec" type="button" hidden>Salir</button>
+  </header>
+
+  <section id="vistaConfig" class="card" hidden aria-labelledby="tConfig">
+    <h2 id="tConfig">Falta configurar la API</h2>
+    <p id="configDetalle" class="nota">Escribe la URL /exec de Apps Script en <code>portapapeles/portapapeles-config.js</code> (API_URL).</p>
+  </section>
+
+  <section id="vistaLogin" class="card" hidden aria-labelledby="tLogin">
+    <h2 id="tLogin">Introduce tu PIN</h2>
+    <form id="fLogin" method="post" action="#" novalidate>
+      <label for="pin">PIN</label>
+      <input id="pin" name="pin" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" enterkeyhint="go" required>
+      <button id="bEntrar" class="btn pri" type="submit">Entrar</button>
+      <p id="errLogin" class="err" role="alert"></p>
+    </form>
+    <p class="nota">El PIN se valida en el servidor en cada petición y solo se recuerda en este dispositivo.</p>
+  </section>
+
+  <section id="vistaApp" hidden aria-label="Portapapeles">
+    <div class="card editor">
+      <label for="txt" class="solo-lector">Texto para compartir</label>
+      <textarea id="txt" maxlength="50000" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="Pega aquí texto, código o enlaces…"></textarea>
+      <div class="fila">
+        <span id="contador" class="mut">0 / 50.000</span>
+        <span class="atajo mut" aria-hidden="true">Ctrl/⌘ + Enter</span>
+        <button id="bGuardar" class="btn pri" type="button">Guardar</button>
+      </div>
+    </div>
+    <div class="fila estado">
+      <span id="estado" class="mut" aria-live="polite"></span>
+      <button id="bActualizar" class="btn sec" type="button">Actualizar</button>
+    </div>
+    <section id="lista" aria-label="Entradas guardadas" aria-busy="true"></section>
+  </section>
+
+  <footer class="pie">Portapapeles personal · v20261201-clip1</footer>
+</main>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="portapapeles-config.js?v=20261201-clip1"></script>
+<script src="portapapeles.js?v=20261201-clip1"></script>
+</body>
+</html>
