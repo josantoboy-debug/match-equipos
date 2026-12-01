@@ -1,4 +1,4 @@
-/* Portapapeles personal · escáner de etiquetas · version 20261201-clip6
+/* Portapapeles personal · escáner de etiquetas · version 20261201-clip7
  * Foto de la etiqueta del módem → QR (datos WiFi exactos, zxing-cpp) + OCR del texto ("Password: …", Tesseract).
  * Todo se procesa en este dispositivo: la foto nunca sale del navegador.
  * Las librerías (zxing-wasm, Tesseract) se cargan solo al usar el escáner, desde /portapapeles/vendor/.
@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '20261201-clip6';
+  var VERSION = '20261201-clip7';
   var VENDOR = 'vendor/';
   var MAX_LADO = 2000;      // px del lado mayor al procesar la foto
   var QR_SALIDA = 775;      // ancho del QR en el recorte para el OCR (letra ~ 30-40 px)
@@ -556,6 +556,7 @@
     f.addEventListener('change', function () { if (f.files && f.files[0]) procesar(f.files[0]); });
     g.addEventListener('change', function () { if (g.files && g.files[0]) procesar(g.files[0]); });
     $('escGaleria').addEventListener('click', function () { g.click(); });
+    $('bGaleria').addEventListener('click', function () { g.click(); });
     $('escCerrar').addEventListener('click', cerrarPanel);
     $('escOtra').addEventListener('click', function () { f.click(); });
     // En el PC: pegar una captura o foto con Ctrl+V la escanea
