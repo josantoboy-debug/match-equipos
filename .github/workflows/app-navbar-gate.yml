@@ -26,18 +26,19 @@ jobs:
           set -euo pipefail
           for file in *.js; do node --check "$file"; done
           grep -F 'data-build="20260831-matchlocation1"' index.html
-          grep -F 'data-nav-version="20260831-appnav1"' index.html
+          grep -F 'data-nav-version="20261201-appnav2"' index.html
           grep -F 'aria-label="Cambiar de aplicación"' index.html
           grep -F 'href="https://josantoboy-debug.github.io/generador-pdt/"' index.html
           grep -F 'aria-current="page" href="https://josantoboy-debug.github.io/match-equipos/"' index.html
-          test "$(grep -o '<a class="app-suite-link' index.html | wc -l)" -eq 2
+          grep -F 'href="https://josantoboy-debug.github.io/match-equipos/portapapeles/"' index.html
+          test "$(grep -o '<a class="app-suite-link' index.html | wc -l)" -eq 3
           if grep -R -n 'document.write' --include='*.js' .; then
             echo 'document.write is not allowed'
             exit 1
           fi
-          for ref in $(grep -Eo '(src|href)="[^"?#]+\.(js|css)' index.html | sed -E 's/^(src|href)="//' | grep -vE '^https?://'); do
+          while IFS= read -r ref; do
             test -f "$ref" || { echo "Missing referenced asset: $ref"; exit 1; }
-          done
+          done < <(grep -Eo '(src|href)="[^"?#]+\.(js|css)' index.html | sed -E 's/^(src|href)="//' | grep -vE '^https?://')
 
       - name: Verify public navigation targets
         shell: bash
@@ -45,7 +46,8 @@ jobs:
           set -euo pipefail
           for url in \
             'https://josantoboy-debug.github.io/generador-pdt/' \
-            'https://josantoboy-debug.github.io/match-equipos/'; do
+            'https://josantoboy-debug.github.io/match-equipos/' \
+            'https://josantoboy-debug.github.io/match-equipos/portapapeles/'; do
             code=$(curl -sS -L --max-time 20 -o /dev/null -w '%{http_code}' -H 'Cache-Control: no-cache' "$url")
             test "$code" = "200" || { echo "$url returned HTTP $code"; exit 1; }
           done
@@ -58,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m http.server 4176 --bind 127.0.0.1 > /tmp/match-navbar-http.log 2>&1 &
-          for i in {1..30}; do
+          for _ in {1..30}; do
             if curl -fsS http://127.0.0.1:4176/ >/dev/null; then exit 0; fi
             sleep 1
           done
@@ -115,11 +117,12 @@ jobs:
                 };
               });
               assert.strictEqual(state.build,'20260831-matchlocation1');
-              assert.strictEqual(state.version,'20260831-appnav1');
-              assert.strictEqual(state.count,2);
+              assert.strictEqual(state.version,'20261201-appnav2');
+              assert.strictEqual(state.count,3);
               assert.deepStrictEqual(state.links,[
                 {href:'https://josantoboy-debug.github.io/generador-pdt/',active:false,current:null},
-                {href:'https://josantoboy-debug.github.io/match-equipos/',active:true,current:'page'}
+                {href:'https://josantoboy-debug.github.io/match-equipos/',active:true,current:'page'},
+                {href:'https://josantoboy-debug.github.io/match-equipos/portapapeles/',active:false,current:null}
               ]);
               assert.strictEqual(state.fits,true);
               assert.strictEqual(state.overlayInteractive,true);
@@ -141,5 +144,5 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsS 'http://127.0.0.1:4176/?cache=clean' | grep -F 'data-nav-version="20260831-appnav1"'
+          curl -fsS 'http://127.0.0.1:4176/?cache=clean' | grep -F 'data-nav-version="20261201-appnav2"'
           curl -fsS 'http://127.0.0.1:4176/?cache=legacy' | grep -F 'https://josantoboy-debug.github.io/generador-pdt/'

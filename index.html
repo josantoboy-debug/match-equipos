@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="es" data-dcx3510-version="20260922-dcx2" data-build="20260831-matchlocation1" data-nav-version="20260831-appnav1" data-light-theme-version="20260831-light2" data-tts-policy-version="20260831-critical4" data-registration-mode-version="20260831-josueauto1" data-global-search-version="20260831-autoclear3-crossmatch1" data-ui-sound-version="20260831-sound1" data-brand-version="20260831-unitcheck1" data-cross-match-version="20260901-searchindex1" data-general-search-version="20260901-generalsearch1" data-capacity-version="20260901-operator-limit1" data-quantity-policy-version="20260901-operator-limit3" data-match-registration-mode-version="20260901-matchregmode1">
+<html lang="es" data-dcx3510-version="20260922-dcx2" data-build="20260831-matchlocation1" data-nav-version="20261201-appnav2" data-light-theme-version="20260831-light2" data-tts-policy-version="20260831-critical4" data-registration-mode-version="20260831-josueauto1" data-global-search-version="20260831-autoclear3-crossmatch1" data-ui-sound-version="20260831-sound1" data-brand-version="20260831-unitcheck1" data-cross-match-version="20260901-searchindex1" data-general-search-version="20260901-generalsearch1" data-capacity-version="20260901-operator-limit1" data-quantity-policy-version="20260901-operator-limit3" data-match-registration-mode-version="20260901-matchregmode1">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#090d14">
   <meta name="app-build" content="20260831-matchlocation1">
-  <meta name="app-navigation-version" content="20260831-appnav1">
+  <meta name="app-navigation-version" content="20261201-appnav2">
   <meta name="light-theme-version" content="20260831-light2">
   <meta name="tts-policy-version" content="20260831-critical4">
   <meta name="registration-mode-version" content="20260831-josueauto1">
@@ -70,7 +70,7 @@
     .app-suite-link-mark{width:22px;height:22px;display:grid;place-items:center;border-radius:6px;background:rgba(255,255,255,.07);font-size:9px;font-weight:900}
     .app-suite-link.active .app-suite-link-mark{background:rgba(255,255,255,.14)}
     @media(max-width:1180px){.topbar{flex-wrap:wrap}.app-suite-nav{order:3;width:100%;min-width:0}.top-actions{margin-left:auto}}
-    @media(max-width:620px){.topbar{padding:10px 12px;gap:9px}.brand-mark{width:36px;height:36px}.brand h1{font-size:14px}.app-suite-nav{display:grid;grid-template-columns:1fr 1fr}.app-suite-link{width:100%;min-width:0;padding:8px 7px}.top-actions{max-width:100%;overflow-x:auto}}
+    @media(max-width:620px){.topbar{padding:10px 12px;gap:9px}.brand-mark{width:36px;height:36px}.brand h1{font-size:14px}.app-suite-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}.app-suite-link{width:100%;min-width:0;padding:8px 7px}.top-actions{max-width:100%;overflow-x:auto}}
     @media print{.app-suite-nav{display:none!important}}
   </style>
 </head>
@@ -82,9 +82,10 @@
       <p class="unitcheck-subtitle">Carcasa ↔ Equipo · Host SN + UA</p>
     </div>
   </div>
-  <nav class="app-suite-nav" aria-label="Cambiar de aplicación" data-nav-version="20260831-appnav1">
+  <nav class="app-suite-nav" aria-label="Cambiar de aplicación" data-nav-version="20261201-appnav2">
     <a class="app-suite-link" href="https://josantoboy-debug.github.io/generador-pdt/"><span class="app-suite-link-mark" aria-hidden="true">G</span><span>Generador PDT</span></a>
     <a class="app-suite-link active" aria-current="page" href="https://josantoboy-debug.github.io/match-equipos/"><span class="app-suite-link-mark" aria-hidden="true">M</span><span>Match Equipos</span></a>
+    <a class="app-suite-link" href="https://josantoboy-debug.github.io/match-equipos/portapapeles/"><span class="app-suite-link-mark" aria-hidden="true">P</span><span>Portapapeles</span></a>
   </nav>
   <div class="top-actions">
     <span id="sessionBadge" class="badge session-badge-hidden" aria-hidden="true">Sesión en memoria</span>
