@@ -1,23 +1,35 @@
-// Portapapeles personal — backend Google Apps Script
+// Portapapeles personal — backend Google Apps Script (v3)
 // Copia de referencia del archivo "Código" del proyecto Apps Script "Portapapeles".
-// Frontend: /portapapeles/ en GitHub Pages (llama a doPost).
-// Respaldo: doGet sirve la página Index original dentro de Apps Script.
-// El PIN vive solo en Propiedades del script (clave PIN); nunca en este archivo.
+// Frontend: /match-equipos/portapapeles/ en GitHub Pages (llama a doPost).
+// Acceso: la misma sesión de operador de Match Equipos / Generador PDT (Supabase).
+//   El navegador inicia sesión en Supabase con operador + PIN y envía aquí solo el token;
+//   este script valida el token en cada llamada y nunca recibe el PIN.
+// Cada operador tiene su propio portapapeles (columna "operador").
 
 const HOJA = 'Portapapeles';
 const MAX_CHARS = 50000;     // límite de una celda de Sheets
-const MAX_ENTRADAS = 100;    // las más recientes que se devuelven
+const MAX_ENTRADAS = 100;    // entradas no fijadas más recientes que se devuelven
+const MAX_LOTE = 100;        // máximo de ids por borrado múltiple
+const ENCABEZADO = ['id', 'fecha', 'texto', 'operador', 'fijado'];
+const COLUMNAS = ENCABEZADO.length;
+const SUPABASE_URL = 'https://yvlayxmhcngdqribcmkh.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_9XPD5yoq2N1CQCnYt3D7Fg_IGQrZbJN'; // clave pública, la misma del navegador
+const CACHE_SESION_S = 60;   // segundos que se recuerda un token ya validado
+const APP_URL = 'https://josantoboy-debug.github.io/match-equipos/portapapeles/';
 
+// La página antigua con PIN propio quedó retirada: el acceso es con el login de Match Equipos.
 function doGet() {
-  return HtmlService.createHtmlOutputFromFile('Index')
-    .setTitle('Portapapeles')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover');
+  const html = '<!doctype html><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<p style="font:16px system-ui,sans-serif;padding:24px">El portapapeles ahora usa el login de Match Equipos: ' +
+    '<a href="' + APP_URL + '" target="_top">abrir Portapapeles</a></p>';
+  return HtmlService.createHtmlOutput(html).setTitle('Portapapeles');
 }
 
 // ---------- API HTTP ----------
-// POST con cuerpo JSON: { accion: 'listar'|'guardar'|'borrar', pin, texto?, id? }
+// POST con cuerpo JSON: { accion, token, texto?, id?, ids?, fijo? }
+//   accion: 'listar' | 'guardar' | 'borrar' | 'fijar'
 // El cliente envía Content-Type text/plain para evitar el preflight CORS.
-// El PIN solo viaja en el cuerpo del POST y se valida en cada llamada.
 function doPost(e) {
   let r;
   try {
@@ -26,14 +38,15 @@ function doPost(e) {
     try { req = JSON.parse(raw); } catch (err) { req = null; }
     if (!req || typeof req !== 'object' || Array.isArray(req)) {
       r = { ok: false, error: 'Solicitud no válida: se esperaba JSON' };
-    } else if (req.accion === 'listar') {
-      r = listar(req.pin);
-    } else if (req.accion === 'guardar') {
-      r = guardar(req.pin, req.texto);
-    } else if (req.accion === 'borrar') {
-      r = borrar(req.pin, req.id);
-    } else {
+    } else if (['listar', 'guardar', 'borrar', 'fijar'].indexOf(req.accion) < 0) {
       r = { ok: false, error: 'Acción desconocida' };
+    } else {
+      const s = sesion_(req.token);
+      if (!s.ok) r = s;
+      else if (req.accion === 'listar') r = listar_(s.operador);
+      else if (req.accion === 'guardar') r = guardar_(s.operador, req.texto);
+      else if (req.accion === 'borrar') r = borrar_(s.operador, req.ids !== undefined ? req.ids : [req.id]);
+      else r = fijar_(s.operador, req.id, req.fijo);
     }
   } catch (err) {
     r = { ok: false, error: 'Error interno del servidor' };
@@ -42,68 +55,107 @@ function doPost(e) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
-// Ejecútala una vez desde el editor para autorizar permisos y crear la hoja
-function autorizar() { hoja_(); }
+// Ejecútala una vez desde el editor: autoriza Sheets y las peticiones a Supabase.
+function autorizar() {
+  hoja_();
+  sesion_('verificacion-de-permisos');
+}
 
-// ---------- API (cada una valida el PIN en el servidor) ----------
-function listar(pin) {
-  const v = validarPin_(pin); if (!v.ok) return v;
+// ---------- Sesión (Supabase) ----------
+function sesion_(token) {
+  token = typeof token === 'string' ? token.trim() : '';
+  if (!token || token.length > 4096) {
+    return { ok: false, code: 'SESION', error: 'Inicia sesión con tu operador de Match Equipos.' };
+  }
+  const cache = CacheService.getScriptCache();
+  const clave = 'ses:' + Utilities.base64EncodeWebSafe(
+    Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, token, Utilities.Charset.UTF_8));
+  const guardada = cache.get(clave);
+  if (guardada) {
+    try { return { ok: true, operador: JSON.parse(guardada) }; } catch (err) { /* se revalida */ }
+  }
+  let res;
+  try {
+    res = UrlFetchApp.fetch(SUPABASE_URL + '/rest/v1/rpc/core_validate_session_service', {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { apikey: SUPABASE_KEY },
+      payload: JSON.stringify({ p_token: token }),
+      muteHttpExceptions: true
+    });
+  } catch (err) {
+    return { ok: false, code: 'RED', error: 'No se pudo validar la sesión. Reintenta.' };
+  }
+  if (res.getResponseCode() !== 200) {
+    return { ok: false, code: 'RED', error: 'Supabase respondió ' + res.getResponseCode() + '. Reintenta.' };
+  }
+  let data = null;
+  try { data = JSON.parse(res.getContentText()); } catch (err) { data = null; }
+  const op = data && data.ok ? data.operator : null;
+  if (!op || !op.id || op.active === false) {
+    return { ok: false, code: 'SESION', error: 'Tu sesión venció. Entra de nuevo.' };
+  }
+  const operador = { id: String(op.id), name: String(op.name || ''), role: String(op.role || 'operator') };
+  cache.put(clave, JSON.stringify(operador), CACHE_SESION_S);
+  return { ok: true, operador: operador };
+}
+
+// ---------- Acciones (siempre limitadas al operador de la sesión) ----------
+function listar_(op) {
   return conLock_(function () {
-    return { ok: true, items: leer_(hoja_()) };
+    return { ok: true, items: leer_(hoja_(), op.id) };
   });
 }
 
-function guardar(pin, texto) {
-  const v = validarPin_(pin); if (!v.ok) return v;
+function guardar_(op, texto) {
   texto = String(texto == null ? '' : texto);
   if (!texto.trim()) return { ok: false, error: 'El texto está vacío' };
   if (texto.length > MAX_CHARS) return { ok: false, error: 'Máximo ' + MAX_CHARS + ' caracteres' };
   return conLock_(function () {
     const sh = hoja_();
-    const fila = [Utilities.getUuid(), new Date().toISOString(), texto];
-    sh.getRange(sh.getLastRow() + 1, 1, 1, 3).setValues([fila]);
-    return { ok: true, items: leer_(sh) };
+    const fila = [Utilities.getUuid(), new Date().toISOString(), texto, op.id, ''];
+    sh.getRange(sh.getLastRow() + 1, 1, 1, COLUMNAS).setValues([fila]);
+    return { ok: true, items: leer_(sh, op.id) };
   });
 }
 
-function borrar(pin, id) {
-  const v = validarPin_(pin); if (!v.ok) return v;
+function borrar_(op, ids) {
+  if (!Array.isArray(ids) || !ids.length || ids.length > MAX_LOTE) {
+    return { ok: false, error: 'Indica entre 1 y ' + MAX_LOTE + ' entradas para borrar' };
+  }
+  const buscar = {};
+  ids.forEach(function (id) { buscar[String(id)] = true; });
   return conLock_(function () {
     const sh = hoja_();
     const n = sh.getLastRow() - 1;
     if (n >= 1) {
-      const ids = sh.getRange(2, 1, n, 1).getValues();
-      for (let i = ids.length - 1; i >= 0; i--) {
-        if (String(ids[i][0]) === String(id)) { sh.deleteRow(i + 2); break; }
+      const filas = sh.getRange(2, 1, n, COLUMNAS).getValues();
+      for (let i = filas.length - 1; i >= 0; i--) {
+        if (buscar[String(filas[i][0])] && String(filas[i][3]) === op.id) sh.deleteRow(i + 2);
       }
     }
-    return { ok: true, items: leer_(sh) };
+    return { ok: true, items: leer_(sh, op.id) };
+  });
+}
+
+function fijar_(op, id, fijo) {
+  return conLock_(function () {
+    const sh = hoja_();
+    const n = sh.getLastRow() - 1;
+    if (n >= 1) {
+      const filas = sh.getRange(2, 1, n, COLUMNAS).getValues();
+      for (let i = 0; i < filas.length; i++) {
+        if (String(filas[i][0]) === String(id) && String(filas[i][3]) === op.id) {
+          sh.getRange(i + 2, 5).setValue(fijo ? '1' : '');
+          break;
+        }
+      }
+    }
+    return { ok: true, items: leer_(sh, op.id) };
   });
 }
 
 // ---------- Internas ----------
-function validarPin_(pin) {
-  const cache = CacheService.getScriptCache();
-  const fallos = Number(cache.get('fallos') || 0);
-  if (fallos >= 10) return { ok: false, code: 'BLOQ', error: 'Demasiados intentos. Espera 10 minutos.' };
-  const real = String(PropertiesService.getScriptProperties().getProperty('PIN') || '').trim();
-  if (!real) return { ok: false, code: 'CONF', error: 'Falta definir la propiedad PIN en el script.' };
-  if (igual_(String(pin == null ? '' : pin).trim(), real)) {
-    cache.remove('fallos');
-    return { ok: true };
-  }
-  cache.put('fallos', String(fallos + 1), 600);
-  Utilities.sleep(1500);
-  return { ok: false, code: 'PIN', error: 'PIN incorrecto' };
-}
-
-function igual_(a, b) {
-  let d = a.length ^ b.length;
-  const n = Math.max(a.length, b.length);
-  for (let i = 0; i < n; i++) d |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
-  return d === 0;
-}
-
 function conLock_(fn) {
   const lock = LockService.getScriptLock();
   try { lock.waitLock(15000); }
@@ -124,20 +176,25 @@ function hoja_() {
   }
   let sh = ss.getSheetByName(HOJA);
   if (!sh) { sh = ss.getSheets()[0]; sh.setName(HOJA); }
-  if (sh.getLastRow() === 0) {
-    sh.getRange('A:C').setNumberFormat('@'); // todo como texto plano
-    sh.getRange(1, 1, 1, 3).setValues([['id', 'fecha', 'texto']]).setFontWeight('bold');
+  if (sh.getLastRow() === 0 || String(sh.getRange(1, COLUMNAS).getValue()) !== ENCABEZADO[COLUMNAS - 1]) {
+    sh.getRange('A:E').setNumberFormat('@'); // todo como texto plano
+    sh.getRange(1, 1, 1, COLUMNAS).setValues([ENCABEZADO]).setFontWeight('bold');
     sh.setFrozenRows(1);
   }
   return sh;
 }
 
-function leer_(sh) {
+// Devuelve solo las entradas del operador: primero las fijadas, luego las más recientes.
+function leer_(sh, operadorId) {
   const n = sh.getLastRow() - 1;
   if (n < 1) return [];
-  const desde = Math.max(1, n - MAX_ENTRADAS + 1);
-  const datos = sh.getRange(desde + 1, 1, n - desde + 1, 3).getValues();
-  return datos.map(function (r) {
-    return { id: String(r[0]), fecha: String(r[1]), texto: String(r[2]) };
-  }).reverse(); // más reciente primero
+  const datos = sh.getRange(2, 1, n, COLUMNAS).getValues();
+  const fijadas = [];
+  const resto = [];
+  datos.forEach(function (r) {
+    if (String(r[3]) !== operadorId) return;
+    const item = { id: String(r[0]), fecha: String(r[1]), texto: String(r[2]), fijado: String(r[4]) === '1' };
+    (item.fijado ? fijadas : resto).push(item);
+  });
+  return fijadas.reverse().concat(resto.slice(-MAX_ENTRADAS).reverse());
 }
