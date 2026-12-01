@@ -17,7 +17,7 @@ const vm = require('vm');
 const ROOT = path.resolve(__dirname, '..');
 const DIR = path.join(ROOT, 'portapapeles');
 const CODE_GS = path.join(ROOT, 'apps-script', 'portapapeles', 'Code.gs');
-const VERSION = '20261201-clip4';
+const VERSION = '20261201-clip5';
 const NAV_VERSION = '20261201-appnav2';
 const TEST_API = 'https://script.google.com/macros/s/TEST_DEPLOYMENT_NOT_REAL/exec';
 const ECHO = 'https://script.googleusercontent.com/macros/echo';
@@ -98,8 +98,17 @@ function contratoEstatico() {
     assert.ok(!/sb_secret_|service_role/.test(t), `${f}: credencial privada de Supabase`);
   }
   assert.ok(js.includes("'Content-Type': 'text/plain;charset=utf-8'"), 'el POST al Apps Script debe ser text/plain');
-  assert.ok(/connect-src https:\/\/script\.google\.com https:\/\/script\.googleusercontent\.com https:\/\/yvlayxmhcngdqribcmkh\.supabase\.co;/.test(html), 'CSP connect-src');
-  assert.ok(/script-src 'self';/.test(html) && /form-action 'none'/.test(html), 'CSP script-src/form-action');
+  assert.ok(/connect-src 'self' https:\/\/script\.google\.com https:\/\/script\.googleusercontent\.com https:\/\/yvlayxmhcngdqribcmkh\.supabase\.co;/.test(html), 'CSP connect-src');
+  assert.ok(/script-src 'self' 'wasm-unsafe-eval';/.test(html) && /form-action 'none'/.test(html), 'CSP script-src/form-action');
+  // Escáner: librerías locales (sin CDN), versión fijada y carga diferida
+  const esc = leer(path.join(DIR, 'escaner.js'));
+  for (const f of ['vendor/zxing-reader.js', 'vendor/zxing_reader.wasm', 'vendor/ocr/tesseract.min.js', 'vendor/ocr/worker.min.js', 'vendor/ocr/tesseract-core-simd-lstm.wasm.js', 'vendor/ocr/tesseract-core-lstm.wasm.js', 'vendor/ocr/eng.traineddata.gz']) {
+    assert.ok(fs.existsSync(path.join(DIR, f)), `falta ${f}`);
+  }
+  assert.ok(!/https?:\/\//.test(esc.replace(/^\s*(\/\/|\*).*$/gm, '')), 'el escáner no debe cargar nada de otro origen');
+  assert.ok(esc.includes('workerBlobURL: false') && esc.includes('locateFile'), 'worker y .wasm desde esta app');
+  assert.ok(!/vendor\//.test(html), 'las librerías del escáner no se cargan al abrir la página');
+  assert.ok(sw.includes("indexOf('/vendor/')"), 'el service worker no guarda las librerías del escáner');
 
   const sandbox = { window: {} };
   vm.runInNewContext(cfg, sandbox);
@@ -315,7 +324,7 @@ function pruebasServidor() {
 
 // ---------------------------------------------------------------- 3. Navegador
 function servidorEstatico() {
-  const tipos = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.ico': 'image/x-icon' };
+  const tipos = { '.wasm': 'application/wasm', '.gz': 'application/gzip', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.ico': 'image/x-icon' };
   const estado = { caido: false, config: null };
   const srv = http.createServer((req, res) => {
     if (estado.caido) { req.socket.destroy(); return; }
@@ -349,7 +358,11 @@ async function abrir(browser, base, mundo, opciones) {
   await page.setBypassServiceWorker(true);
   await page.setViewport({ width: viewport.width, height: viewport.height, deviceScaleFactor: 1, isMobile: viewport.width < 600, hasTouch: viewport.width < 900 });
   if (alIniciar) await page.evaluateOnNewDocument(alIniciar.fn, ...alIniciar.args);
-  const reg = { errores: [], consola: [], posts: [], supa: [], opciones: 0, listar: 0, enVuelo: 0, maxEnVuelo: 0, retrasoListar: 0, pendientes: new Map() };
+  const reg = { errores: [], consola: [], posts: [], supa: [], opciones: 0, listar: 0, vivos: new Set(), maxEnVuelo: 0, retrasoListar: 0, pendientes: new Map() };
+  // "listar" en vuelo = petición POST aún sin respuesta final. Si el navegador la cancela (p. ej. al recargar), deja de contar.
+  page.on('requestfailed', r => { reg.vivos.delete(r); const c = r.redirectChain(); if (c.length) reg.vivos.delete(c[0]); });
+  // Al recargar, las peticiones del documento anterior mueren sin evento: no cuentan como solape
+  page.on('framenavigated', f => { if (f === page.mainFrame()) reg.vivos.clear(); });
   page.on('pageerror', e => reg.errores.push(String(e)));
   page.on('console', m => { if (m.type() === 'error') reg.consola.push(m.text()); });
   page.on('dialog', d => { reg.errores.push('dialog: ' + d.message()); d.dismiss(); });
@@ -376,21 +389,23 @@ async function abrir(browser, base, mundo, opciones) {
       try { datos = JSON.parse(cuerpo); } catch (e) { /* lo valida Code.gs */ }
       reg.posts.push({ url, method: req.method(), tipo: req.headers()['content-type'], datos });
       const esListar = datos.accion === 'listar';
-      if (esListar) { reg.listar++; reg.enVuelo++; reg.maxEnVuelo = Math.max(reg.maxEnVuelo, reg.enVuelo); }
+      if (esListar) { reg.listar++; reg.vivos.add(req); reg.maxEnVuelo = Math.max(reg.maxEnVuelo, reg.vivos.size); }
       const respuesta = mundo.S.post(cuerpo).texto;
       if (esListar && reg.retrasoListar) await sleep(reg.retrasoListar);
       const k = String(++n);
       reg.pendientes.set(k, { respuesta, esListar });
-      return req.respond({ status: 302, headers: { ...cors, location: `${ECHO}?user_content_key=TEST&k=${k}` }, body: '' });
+      if (!esListar || reg.vivos.has(req)) return req.respond({ status: 302, headers: { ...cors, location: `${ECHO}?user_content_key=TEST&k=${k}` }, body: '' }).catch(() => { reg.vivos.delete(req); });
+      return; // cancelada por el navegador mientras el servidor "tardaba"
     }
     if (url.startsWith(ECHO)) {
       const k = new URL(url).searchParams.get('k');
       const p = reg.pendientes.get(k);
       reg.pendientes.delete(k);
-      if (p && p.esListar) reg.enVuelo--;
+      if (p && p.esListar) { const c = req.redirectChain(); reg.vivos.delete(c.length ? c[0] : req); }
       return req.respond({ status: 200, headers: cors, contentType: 'application/json; charset=utf-8', body: p ? p.respuesta : '{"ok":false,"error":"eco desconocido"}' });
     }
-    if (!url.startsWith(base)) { reg.errores.push('petición externa inesperada: ' + url); return req.abort(); }
+    if (/^(data|blob):/.test(url)) return req.continue(); // recursos en memoria (p. ej. el WebAssembly del lector), no son red
+    if (!url.startsWith(base)) { reg.errores.push('petición externa inesperada: ' + url.slice(0, 160)); return req.abort(); }
     return req.continue();
   });
   return { ctx, page, reg };
@@ -413,6 +428,80 @@ async function login(page, opId, pin) {
   await page.$eval('#pin', el => { el.value = ''; });
   await page.type('#pin', pin);
   await page.click('#bEntrar');
+}
+
+// Etiqueta sintética (claves ficticias) girada como una foto real: QR WiFi + texto impreso
+const ESC = { ssid: 'LAB-0042', wifi: 'Qw7Tz2pLm9Kx', admin: '&K4D%m%xPHT-' };
+async function fotoEtiqueta(browser, rot) {
+  const QR = require(process.env.QRCODE_PATH || path.join(process.cwd(), 'node_modules', 'qrcode'));
+  const qr = await QR.toDataURL(`WIFI:S:${ESC.ssid};T:WPA;P:${ESC.wifi};;`, { margin: 1, width: 240 });
+  const p = await browser.newPage();
+  await p.setViewport({ width: 1200, height: 700, deviceScaleFactor: 1 });
+  await p.setContent(`<body style="margin:0;background:#222;display:grid;place-items:center;height:700px">
+    <div style="transform:rotate(${rot}deg);background:#f4f4f4;border-radius:18px;padding:28px 40px;display:flex;gap:120px;align-items:center;font:30px/1.55 Arial,sans-serif;color:#111">
+      <img src="${qr}" width="240" height="240" alt="">
+      <div>SSID: ${ESC.ssid}<br>Password: ${ESC.wifi}<br>Login: http://192.168.0.1<br>Username: admin<br>Password: ${ESC.admin.replace(/&/g, '&amp;')}</div>
+    </div></body>`, { waitUntil: 'load' });
+  const buf = await p.screenshot({ type: 'jpeg', quality: 88 });
+  await p.close();
+  const f = path.join(require('os').tmpdir(), `etiqueta-prueba-${rot}.jpg`);
+  fs.writeFileSync(f, buf);
+  return f;
+}
+
+async function pruebaEscaner(browser, base, viewport) {
+  const supa = crearSupabase();
+  const mundo = { supa, S: crearServidor(supa) };
+  const { ctx, page, reg } = await abrir(browser, base, mundo, { viewport });
+  const externos = [];
+  page.on('request', r => { const u = r.url(); if (!/^(data|blob):/.test(u) && !u.startsWith(base) && !u.startsWith(SUPABASE) && !u.startsWith('https://script.google')) externos.push(u.slice(0, 120)); });
+  await page.goto(base + '/portapapeles/', { waitUntil: 'domcontentloaded' });
+  await login(page, OP_A, PIN_A);
+  await esperarVisible(page, '#vistaApp');
+  assert.strictEqual(await visible(page, '#panelEscaner'), false);
+  const foto = await fotoEtiqueta(browser, -4);
+  const input = await page.$('#fotoEscaner');
+  await input.uploadFile(foto);
+  await page.waitForFunction(() => /^Listo/.test(document.querySelector('#escEstado').textContent) || document.querySelector('#escEstado').dataset.tipo === 'error', { timeout: 90000 });
+  const r = await page.evaluate(() => ({
+    estado: document.querySelector('#escEstado').textContent,
+    filas: [...document.querySelectorAll('.esc-fila')].map(f => ({ chip: f.querySelector('.esc-chip').textContent, valor: f.querySelector('.esc-valor').textContent, largo: f.querySelector('.esc-largo').textContent })),
+    vista: !document.querySelector('#escVista').hidden && document.querySelector('#escVista').width > 0
+  }));
+  assert.ok(/QR encontrado/.test(r.estado), `estado: ${r.estado}`);
+  assert.deepStrictEqual(r.filas.find(f => f.chip === 'Exacta (QR)'), { chip: 'Exacta (QR)', valor: ESC.wifi, largo: '12 caracteres' }, 'clave WiFi exacta desde el QR');
+  const admin = r.filas.find(f => f.chip === 'Leída del texto');
+  assert.ok(admin, 'debe leer la clave de administración del texto');
+  assert.strictEqual(admin.valor, ESC.admin, 'OCR de la clave admin');
+  assert.strictEqual(admin.largo, '12 caracteres');
+  assert.ok(r.vista, 'muestra el recorte de la etiqueta para comparar');
+  // Guardar desde el escáner crea la entrada en el historial
+  await tocar(page, '.esc-fila:first-of-type .btn.pri');
+  await page.waitForFunction(t => [...document.querySelectorAll('#lista article pre')].some(p => p.textContent === t), { timeout: 8000 }, ESC.admin);
+  // Pegar una imagen con Ctrl+V también la escanea
+  await page.click('#escCerrar');
+  assert.strictEqual(await visible(page, '#panelEscaner'), false);
+  const b64 = fs.readFileSync(foto).toString('base64');
+  await page.evaluate(b => {
+    const bin = atob(b); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    const dt = new DataTransfer(); dt.items.add(new File([u], 'captura.jpg', { type: 'image/jpeg' }));
+    document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, b64);
+  await page.waitForFunction(() => /^Listo/.test(document.querySelector('#escEstado').textContent), { timeout: 60000 });
+  assert.ok(await page.$$eval('.esc-fila .esc-valor', v => v.some(x => x.textContent.length === 12)));
+  // Imagen sin etiqueta: mensaje claro, sin romper nada
+  await page.click('#escCerrar');
+  const vacia = path.join(require('os').tmpdir(), 'vacia-prueba.png');
+  const pv = await browser.newPage(); await pv.setViewport({ width: 400, height: 300 }); await pv.setContent('<body style="background:#777"></body>');
+  fs.writeFileSync(vacia, await pv.screenshot({ type: 'png' })); await pv.close();
+  await (await page.$('#fotoEscaner')).uploadFile(vacia);
+  await page.waitForFunction(() => document.querySelector('#escEstado').dataset.tipo === 'error', { timeout: 60000 });
+  assert.deepStrictEqual(externos, [], 'el escáner no contacta otros orígenes');
+  assert.deepStrictEqual(reg.errores, []);
+  assert.deepStrictEqual(reg.consola, []);
+  const sinDesborde = await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+  assert.ok(sinDesborde, `desborde con el escáner en ${viewport.name}`);
+  await ctx.close();
 }
 
 async function flujoPrincipal(browser, base, viewport, extendido) {
@@ -567,6 +656,8 @@ async function flujoPrincipal(browser, base, viewport, extendido) {
   // k) Recarga: entra solo con la sesión guardada en el dispositivo; la marca de copiada se conserva
   await page.click('#lista article:first-child [data-accion="copiar"]');
   await page.waitForFunction(() => document.querySelector('#lista article:first-child').classList.contains('copiada'), { timeout: 3000 });
+  // Regresión: recargar con un "listar" en vuelo no debe contarse como solape después (fallo intermitente en CI)
+  reg.retrasoListar = 1500; await page.evaluate(() => document.querySelector('#bActualizar').click()); await sleep(100); reg.retrasoListar = 0;
   await page.reload({ waitUntil: 'domcontentloaded' });
   await esperarVisible(page, '#vistaApp');
   await page.waitForFunction(() => document.querySelectorAll('#lista article').length === 1, { timeout: 6000 });
@@ -587,7 +678,7 @@ async function flujoPrincipal(browser, base, viewport, extendido) {
     assert.strictEqual(await page.evaluate(() => document.querySelector('#lista article').__marca), 1, 'no debe re-renderizar si los datos no cambiaron');
 
     // n) Sin peticiones solapadas aunque el servidor tarde más que el intervalo
-    reg.maxEnVuelo = reg.enVuelo;
+    reg.maxEnVuelo = reg.vivos.size;
     reg.retrasoListar = 2500;
     await sleep(6000);
     reg.retrasoListar = 0;
@@ -723,7 +814,7 @@ async function pruebaPwa(browser, base, estadoSrv) {
   page.on('console', m => { if (m.type() === 'error') consola.push(m.text()); });
   page.on('pageerror', e => consola.push(String(e)));
   await page.goto(`${base}/portapapeles/manifest.json`);
-  await page.evaluate(() => caches.open('portapapeles-shell-20261201-clip3').then(c => c.put('index.html', new Response('VIEJO'))));
+  await page.evaluate(() => caches.open('portapapeles-shell-20261201-clip4').then(c => c.put('index.html', new Response('VIEJO'))));
   await page.goto(`${base}/portapapeles/`, { waitUntil: 'load' });
   const sw = await page.evaluate(async () => {
     const reg = await navigator.serviceWorker.ready;
@@ -731,7 +822,7 @@ async function pruebaPwa(browser, base, estadoSrv) {
     let claves = [];
     for (let i = 0; i < 50; i++) {
       claves = await caches.keys();
-      if (!claves.includes('portapapeles-shell-20261201-clip3')) break;
+      if (!claves.includes('portapapeles-shell-20261201-clip4')) break;
       await new Promise(r => setTimeout(r, 100));
     }
     return { scope: reg.scope, controlado: !!navigator.serviceWorker.controller, claves };
@@ -789,6 +880,10 @@ async function pruebaPwa(browser, base, estadoSrv) {
     await sinConfiguracion(browser, base);
     console.log('PORTAPAPELES_CONFIG_GUARD_OK');
     await pruebaPwa(browser, base, estado);
+    for (const vp of [{ name: 'desktop', width: 1366, height: 768 }, { name: 'mobile', width: 390, height: 844 }]) {
+      await pruebaEscaner(browser, base, vp);
+      console.log(`PORTAPAPELES_ESCANER_${vp.name.toUpperCase()}_OK`);
+    }
   } finally {
     await browser.close();
     srv.close();

@@ -1,11 +1,11 @@
-/* Portapapeles personal · service worker · version 20261201-clip4
+/* Portapapeles personal · service worker · version 20261201-clip5
  * Solo guarda el "cascarón" de esta carpeta (HTML, CSS, JS, íconos) para poder abrir la PWA
  * sin red. Red primero: con conexión siempre se sirve la versión publicada más reciente.
  * Nunca intercepta la API (POST a script.google.com) ni guarda datos del usuario.
  */
 'use strict';
 
-var VERSION = '20261201-clip4';
+var VERSION = '20261201-clip5';
 var PREFIJO = 'portapapeles-shell-';
 var CACHE = PREFIJO + VERSION;
 var SHELL = [
@@ -14,6 +14,7 @@ var SHELL = [
   'portapapeles.css?v=' + VERSION,
   'portapapeles-config.js?v=' + VERSION,
   'portapapeles.js?v=' + VERSION,
+  'escaner.js?v=' + VERSION,
   'manifest.json?v=' + VERSION,
   'icons/icon-192.png',
   'icons/icon-512.png',
@@ -45,6 +46,8 @@ self.addEventListener('fetch', function (event) {
   var url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.indexOf(new URL(self.registration.scope).pathname) !== 0) return;
+  // Librerías del escáner (~11 MB): las gestiona la caché HTTP del navegador, no el cascarón
+  if (url.pathname.indexOf('/vendor/') >= 0) return;
   event.respondWith(
     fetch(req.url, { cache: 'no-store', credentials: 'same-origin' }).then(function (res) {
       if (res.ok) {
