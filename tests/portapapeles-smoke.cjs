@@ -17,7 +17,7 @@ const vm = require('vm');
 const ROOT = path.resolve(__dirname, '..');
 const DIR = path.join(ROOT, 'portapapeles');
 const CODE_GS = path.join(ROOT, 'apps-script', 'portapapeles', 'Code.gs');
-const VERSION = '20261201-clip2';
+const VERSION = '20261201-clip3';
 const NAV_VERSION = '20261201-appnav2';
 const TEST_API = 'https://script.google.com/macros/s/TEST_DEPLOYMENT_NOT_REAL/exec';
 const ECHO = 'https://script.googleusercontent.com/macros/echo';
@@ -541,6 +541,18 @@ async function flujoPrincipal(browser, base, viewport, extendido) {
   assert.strictEqual(diseño.overflow, false, `desborde horizontal en ${viewport.name}`);
   for (const [t, h, w] of diseño.controles) assert.ok(h >= 44 && w >= 44, `control "${t}" mide ${w}x${h}`);
   assert.ok(diseño.fuenteTxt >= 16 && /mono/i.test(diseño.monoTxt));
+  const cols = await page.evaluate(() => {
+    const r = s => document.querySelector(s).getBoundingClientRect();
+    const h = r('.col-historial'), e = r('.col-editor'), l = r('#lista');
+    return { hL: h.left, hR: h.right, eL: e.left, hT: h.top, eT: e.top, eB: e.bottom, listaDentro: l.left >= h.left - 1 && l.right <= h.right + 1 };
+  });
+  assert.ok(cols.listaDentro, 'la lista vive en la columna de historial');
+  if (viewport.width >= 960) {
+    assert.ok(cols.hR <= cols.eL, `historial a la izquierda del editor en ${viewport.name}`);
+    assert.ok(Math.abs(cols.hT - cols.eT) < 40, `columnas alineadas arriba en ${viewport.name}`);
+  } else {
+    assert.ok(cols.eB <= cols.hT + 1, `editor arriba del historial en ${viewport.name}`);
+  }
 
   // k) Recarga: entra solo con la sesión guardada en el dispositivo
   await page.reload({ waitUntil: 'domcontentloaded' });
@@ -611,13 +623,14 @@ async function flujoPrincipal(browser, base, viewport, extendido) {
     assert.ok(reg.supa.some(c => c.nombre === 'core_logout_service' && c.b.p_token === token), 'Salir llama a core_logout_service');
     assert.strictEqual(await sesionLocal(page), null);
 
-    // s) Modo claro y oscuro
+    // s) Siempre oscuro (paleta UNITCHECK), aunque el sistema esté en modo claro
     const colores = {};
     for (const modo of ['dark', 'light']) {
       await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: modo }]);
-      colores[modo] = await page.evaluate(() => getComputedStyle(document.body).backgroundColor + '|' + getComputedStyle(document.body).color);
+      colores[modo] = await page.evaluate(() => getComputedStyle(document.body).backgroundColor + '|' + getComputedStyle(document.body).color + '|' + getComputedStyle(document.querySelector('#txt')).backgroundColor);
     }
-    assert.notStrictEqual(colores.dark, colores.light, 'debe adaptarse al modo del sistema');
+    assert.strictEqual(colores.light, colores.dark, 'el tema no debe cambiar con el modo del sistema');
+    assert.strictEqual(colores.dark, 'rgb(9, 13, 20)|rgb(237, 243, 251)|rgb(11, 17, 27)', 'fondo, texto y campo oscuros de UNITCHECK');
   }
 
   // Contrato de red: al Apps Script solo va el token (nunca el PIN), por POST text/plain y sin preflight
@@ -697,7 +710,7 @@ async function pruebaPwa(browser, base, estadoSrv) {
   page.on('console', m => { if (m.type() === 'error') consola.push(m.text()); });
   page.on('pageerror', e => consola.push(String(e)));
   await page.goto(`${base}/portapapeles/manifest.json`);
-  await page.evaluate(() => caches.open('portapapeles-shell-20261201-clip1').then(c => c.put('index.html', new Response('VIEJO'))));
+  await page.evaluate(() => caches.open('portapapeles-shell-20261201-clip2').then(c => c.put('index.html', new Response('VIEJO'))));
   await page.goto(`${base}/portapapeles/`, { waitUntil: 'load' });
   const sw = await page.evaluate(async () => {
     const reg = await navigator.serviceWorker.ready;
@@ -705,7 +718,7 @@ async function pruebaPwa(browser, base, estadoSrv) {
     let claves = [];
     for (let i = 0; i < 50; i++) {
       claves = await caches.keys();
-      if (!claves.includes('portapapeles-shell-20261201-clip1')) break;
+      if (!claves.includes('portapapeles-shell-20261201-clip2')) break;
       await new Promise(r => setTimeout(r, 100));
     }
     return { scope: reg.scope, controlado: !!navigator.serviceWorker.controller, claves };
