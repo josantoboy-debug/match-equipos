@@ -31,7 +31,7 @@ jobs:
           node --check "$RUNNER_TEMP/code-gs.js"
 
       - name: Install browser test dependency
-        run: npm install --no-save --no-package-lock puppeteer-core@24.16.0
+        run: npm install --no-save --no-package-lock puppeteer-core@24.16.0 qrcode@1.5.4
 
       - name: Static, Apps Script server and browser contract
         run: node tests/portapapeles-smoke.cjs

@@ -1,24 +1,24 @@
 <!doctype html>
-<html lang="es" data-portapapeles-version="20261201-clip4" data-nav-version="20261201-appnav2">
+<html lang="es" data-portapapeles-version="20261201-clip5" data-nav-version="20261201-appnav2">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://script.google.com https://script.googleusercontent.com https://yvlayxmhcngdqribcmkh.supabase.co; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://yvlayxmhcngdqribcmkh.supabase.co; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#090d14">
   <meta name="robots" content="noindex,nofollow">
   <meta name="referrer" content="no-referrer">
-  <meta name="portapapeles-version" content="20261201-clip4">
+  <meta name="portapapeles-version" content="20261201-clip5">
   <meta name="app-navigation-version" content="20261201-appnav2">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Portapapeles">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Portapapeles</title>
-  <link rel="manifest" href="manifest.json?v=20261201-clip4">
+  <link rel="manifest" href="manifest.json?v=20261201-clip5">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="portapapeles.css?v=20261201-clip4">
+  <link rel="stylesheet" href="portapapeles.css?v=20261201-clip5">
 </head>
 <body>
 <div id="banner" class="banner" role="status" aria-live="polite" hidden>
@@ -70,9 +70,24 @@
       <div class="fila">
         <span id="contador" class="mut">0 / 50.000</span>
         <span class="atajo mut" aria-hidden="true">Ctrl/⌘ + Enter</span>
+        <button id="bEscanear" class="btn sec" type="button" aria-controls="panelEscaner" aria-expanded="false" title="Foto de la etiqueta del módem (en el PC también puedes pegar una imagen con Ctrl+V)">📷 Escanear</button>
         <button id="bGuardar" class="btn pri" type="button">Guardar</button>
       </div>
+      <input id="fotoEscaner" type="file" accept="image/*" hidden>
     </div>
+    <section id="panelEscaner" class="card escaner" hidden aria-labelledby="tEscaner">
+      <div class="fila esc-top">
+        <h2 id="tEscaner">Escáner de etiqueta</h2>
+        <div class="acc">
+          <button id="escOtra" class="btn sec" type="button">Otra foto</button>
+          <button id="escCerrar" class="btn sec" type="button">Cerrar</button>
+        </div>
+      </div>
+      <p id="escEstado" class="mut" role="status" aria-live="polite"></p>
+      <canvas id="escVista" class="esc-vista" hidden aria-label="Zona de la etiqueta leída"></canvas>
+      <div id="escResultados"></div>
+      <p id="escLeyenda" class="esc-leyenda mut" hidden><span class="esc-duda">A</span> dudoso: compáralo con la foto · <span class="esc-forma">x</span> se confunde con otro (x/X, 0/O, -). La foto no sale de tu dispositivo.</p>
+    </section>
     </div>
     <div class="col-historial" aria-label="Historial">
     <div class="fila herramientas">
@@ -96,12 +111,13 @@
     </div>
   </section>
 
-  <footer class="pie">Portapapeles personal · v20261201-clip4</footer>
+  <footer class="pie">Portapapeles personal · v20261201-clip5</footer>
 </main>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-<script src="portapapeles-config.js?v=20261201-clip4"></script>
-<script src="portapapeles.js?v=20261201-clip4"></script>
+<script src="portapapeles-config.js?v=20261201-clip5"></script>
+<script src="portapapeles.js?v=20261201-clip5"></script>
+<script src="escaner.js?v=20261201-clip5"></script>
 </body>
 </html>
