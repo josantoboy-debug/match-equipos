@@ -358,7 +358,11 @@ async function abrir(browser, base, mundo, opciones) {
   await page.setBypassServiceWorker(true);
   await page.setViewport({ width: viewport.width, height: viewport.height, deviceScaleFactor: 1, isMobile: viewport.width < 600, hasTouch: viewport.width < 900 });
   if (alIniciar) await page.evaluateOnNewDocument(alIniciar.fn, ...alIniciar.args);
-  const reg = { errores: [], consola: [], posts: [], supa: [], opciones: 0, listar: 0, enVuelo: 0, maxEnVuelo: 0, retrasoListar: 0, pendientes: new Map() };
+  const reg = { errores: [], consola: [], posts: [], supa: [], opciones: 0, listar: 0, vivos: new Set(), maxEnVuelo: 0, retrasoListar: 0, pendientes: new Map() };
+  // "listar" en vuelo = petición POST aún sin respuesta final. Si el navegador la cancela (p. ej. al recargar), deja de contar.
+  page.on('requestfailed', r => { reg.vivos.delete(r); const c = r.redirectChain(); if (c.length) reg.vivos.delete(c[0]); });
+  // Al recargar, las peticiones del documento anterior mueren sin evento: no cuentan como solape
+  page.on('framenavigated', f => { if (f === page.mainFrame()) reg.vivos.clear(); });
   page.on('pageerror', e => reg.errores.push(String(e)));
   page.on('console', m => { if (m.type() === 'error') reg.consola.push(m.text()); });
   page.on('dialog', d => { reg.errores.push('dialog: ' + d.message()); d.dismiss(); });
@@ -385,18 +389,19 @@ async function abrir(browser, base, mundo, opciones) {
       try { datos = JSON.parse(cuerpo); } catch (e) { /* lo valida Code.gs */ }
       reg.posts.push({ url, method: req.method(), tipo: req.headers()['content-type'], datos });
       const esListar = datos.accion === 'listar';
-      if (esListar) { reg.listar++; reg.enVuelo++; reg.maxEnVuelo = Math.max(reg.maxEnVuelo, reg.enVuelo); }
+      if (esListar) { reg.listar++; reg.vivos.add(req); reg.maxEnVuelo = Math.max(reg.maxEnVuelo, reg.vivos.size); }
       const respuesta = mundo.S.post(cuerpo).texto;
       if (esListar && reg.retrasoListar) await sleep(reg.retrasoListar);
       const k = String(++n);
       reg.pendientes.set(k, { respuesta, esListar });
-      return req.respond({ status: 302, headers: { ...cors, location: `${ECHO}?user_content_key=TEST&k=${k}` }, body: '' });
+      if (!esListar || reg.vivos.has(req)) return req.respond({ status: 302, headers: { ...cors, location: `${ECHO}?user_content_key=TEST&k=${k}` }, body: '' }).catch(() => { reg.vivos.delete(req); });
+      return; // cancelada por el navegador mientras el servidor "tardaba"
     }
     if (url.startsWith(ECHO)) {
       const k = new URL(url).searchParams.get('k');
       const p = reg.pendientes.get(k);
       reg.pendientes.delete(k);
-      if (p && p.esListar) reg.enVuelo--;
+      if (p && p.esListar) { const c = req.redirectChain(); reg.vivos.delete(c.length ? c[0] : req); }
       return req.respond({ status: 200, headers: cors, contentType: 'application/json; charset=utf-8', body: p ? p.respuesta : '{"ok":false,"error":"eco desconocido"}' });
     }
     if (/^(data|blob):/.test(url)) return req.continue(); // recursos en memoria (p. ej. el WebAssembly del lector), no son red
@@ -651,6 +656,8 @@ async function flujoPrincipal(browser, base, viewport, extendido) {
   // k) Recarga: entra solo con la sesión guardada en el dispositivo; la marca de copiada se conserva
   await page.click('#lista article:first-child [data-accion="copiar"]');
   await page.waitForFunction(() => document.querySelector('#lista article:first-child').classList.contains('copiada'), { timeout: 3000 });
+  // Regresión: recargar con un "listar" en vuelo no debe contarse como solape después (fallo intermitente en CI)
+  reg.retrasoListar = 1500; await page.evaluate(() => document.querySelector('#bActualizar').click()); await sleep(100); reg.retrasoListar = 0;
   await page.reload({ waitUntil: 'domcontentloaded' });
   await esperarVisible(page, '#vistaApp');
   await page.waitForFunction(() => document.querySelectorAll('#lista article').length === 1, { timeout: 6000 });
@@ -671,7 +678,7 @@ async function flujoPrincipal(browser, base, viewport, extendido) {
     assert.strictEqual(await page.evaluate(() => document.querySelector('#lista article').__marca), 1, 'no debe re-renderizar si los datos no cambiaron');
 
     // n) Sin peticiones solapadas aunque el servidor tarde más que el intervalo
-    reg.maxEnVuelo = reg.enVuelo;
+    reg.maxEnVuelo = reg.vivos.size;
     reg.retrasoListar = 2500;
     await sleep(6000);
     reg.retrasoListar = 0;
