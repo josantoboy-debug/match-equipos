@@ -17,7 +17,7 @@ const vm = require('vm');
 const ROOT = path.resolve(__dirname, '..');
 const DIR = path.join(ROOT, 'portapapeles');
 const CODE_GS = path.join(ROOT, 'apps-script', 'portapapeles', 'Code.gs');
-const VERSION = '20261201-clip3';
+const VERSION = '20261201-clip4';
 const NAV_VERSION = '20261201-appnav2';
 const TEST_API = 'https://script.google.com/macros/s/TEST_DEPLOYMENT_NOT_REAL/exec';
 const ECHO = 'https://script.googleusercontent.com/macros/echo';
@@ -487,6 +487,16 @@ async function flujoPrincipal(browser, base, viewport, extendido) {
   await page.click('#lista article:first-child [data-accion="copiar"]');
   await page.waitForFunction(() => document.querySelector('#lista article:first-child [data-accion="copiar"]').textContent === 'Copiado ✓', { timeout: 3000 });
   assert.strictEqual(await page.evaluate(() => navigator.clipboard.readText()), 'segundo desde atajo');
+  // g2) La entrada copiada queda marcada ("por aquí voy") hasta copiar otra
+  const marcadas = () => page.$$eval('#lista article.copiada', as => as.map(a => a.querySelector('pre').textContent));
+  assert.deepStrictEqual(await marcadas(), ['segundo desde atajo']);
+  assert.strictEqual(await visible(page, '#lista article.copiada .chip-copiada'), true, 'muestra la etiqueta Copiada');
+  const fondo = await page.$eval('#lista article.copiada', a => getComputedStyle(a).backgroundImage);
+  assert.ok(/gradient/.test(fondo), 'la tarjeta copiada cambia de color');
+  await page.click('#lista article:nth-child(2) [data-accion="copiar"]');
+  await page.waitForFunction(() => document.querySelector('#lista article:nth-child(2)').classList.contains('copiada'), { timeout: 3000 });
+  assert.strictEqual((await marcadas()).length, 1, 'solo una entrada marcada a la vez');
+  assert.strictEqual(await page.$eval('#lista article:first-child', a => a.classList.contains('copiada')), false, 'la anterior se desmarca');
 
   // h) Selección múltiple: copiar varias y borrar varias
   assert.strictEqual(await visible(page, '#lista .sel'), false, 'las casillas solo aparecen al seleccionar');
@@ -554,10 +564,13 @@ async function flujoPrincipal(browser, base, viewport, extendido) {
     assert.ok(cols.eB <= cols.hT + 1, `editor arriba del historial en ${viewport.name}`);
   }
 
-  // k) Recarga: entra solo con la sesión guardada en el dispositivo
+  // k) Recarga: entra solo con la sesión guardada en el dispositivo; la marca de copiada se conserva
+  await page.click('#lista article:first-child [data-accion="copiar"]');
+  await page.waitForFunction(() => document.querySelector('#lista article:first-child').classList.contains('copiada'), { timeout: 3000 });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await esperarVisible(page, '#vistaApp');
   await page.waitForFunction(() => document.querySelectorAll('#lista article').length === 1, { timeout: 6000 });
+  assert.strictEqual(await page.$eval('#lista article:first-child', a => a.classList.contains('copiada')), true, 'la marca sobrevive a la recarga');
 
   if (extendido) {
     // l) Autoactualización y aislamiento: llega lo del operador A, nunca lo del operador B
@@ -710,7 +723,7 @@ async function pruebaPwa(browser, base, estadoSrv) {
   page.on('console', m => { if (m.type() === 'error') consola.push(m.text()); });
   page.on('pageerror', e => consola.push(String(e)));
   await page.goto(`${base}/portapapeles/manifest.json`);
-  await page.evaluate(() => caches.open('portapapeles-shell-20261201-clip2').then(c => c.put('index.html', new Response('VIEJO'))));
+  await page.evaluate(() => caches.open('portapapeles-shell-20261201-clip3').then(c => c.put('index.html', new Response('VIEJO'))));
   await page.goto(`${base}/portapapeles/`, { waitUntil: 'load' });
   const sw = await page.evaluate(async () => {
     const reg = await navigator.serviceWorker.ready;
@@ -718,7 +731,7 @@ async function pruebaPwa(browser, base, estadoSrv) {
     let claves = [];
     for (let i = 0; i < 50; i++) {
       claves = await caches.keys();
-      if (!claves.includes('portapapeles-shell-20261201-clip2')) break;
+      if (!claves.includes('portapapeles-shell-20261201-clip3')) break;
       await new Promise(r => setTimeout(r, 100));
     }
     return { scope: reg.scope, controlado: !!navigator.serviceWorker.controller, claves };

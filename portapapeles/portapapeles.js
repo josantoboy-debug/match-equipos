@@ -1,4 +1,4 @@
-/* Portapapeles personal · frontend estático (GitHub Pages) · version 20261201-clip3
+/* Portapapeles personal · frontend estático (GitHub Pages) · version 20261201-clip4
  * Acceso: operador + PIN de Match Equipos (Supabase). Al Apps Script solo viaja el token de sesión,
  * por POST text/plain (sin preflight CORS). Cada operador ve únicamente sus entradas.
  * Regla: los datos del usuario nunca se insertan como HTML; todo el DOM se construye
@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '20261201-clip3';
+  var VERSION = '20261201-clip4';
   var CFG = window.PORTAPAPELES_CONFIG || {};
   var API_URL = String(CFG.API_URL || '').trim();
   var SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
@@ -20,6 +20,7 @@
   var CLAVE_OPERADOR = 'portapapeles_operador_v1';
   var CLAVE_SIN_SSO = 'portapapeles_sin_sso_v1';
   var CLAVE_ANTIGUA = 'portapapeles_pin_v1';
+  var CLAVE_COPIADA = 'portapapeles_copiada_v1'; // {operadorId: idEntrada} · última entrada copiada en este dispositivo
   var SESIONES_SUITE = ['matchEquipos.cloudOperatorSession.v1', 'generadorPDT.cloudOperatorSession.v1'];
   var API_RE = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/;
   var SUPABASE_RE = /^https:\/\/[a-z0-9]+\.supabase\.co$/;
@@ -37,6 +38,7 @@
   var generacion = 0;          // invalida respuestas viejas tras escribir, entrar o salir
   var timer = null;
   var toastTimer = null;
+  var copiada = null;          // id de la última entrada copiada (marca "por aquí voy")
 
   var fmtHora = new Intl.DateTimeFormat('es', { hour: '2-digit', minute: '2-digit' });
   var fmtHoraSeg = new Intl.DateTimeFormat('es', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -321,7 +323,26 @@
     });
   }
 
+  // ---------- Marca de la última entrada copiada ----------
+  function cargarCopiada() {
+    var mapa = json(local(CLAVE_COPIADA)) || {};
+    var v = sesion && sesion.operator ? mapa[String(sesion.operator.id)] : null;
+    copiada = typeof v === 'string' ? v : null;
+  }
+
+  function marcarCopiada(id) {
+    copiada = id;
+    if (sesion && sesion.operator) {
+      var mapa = json(local(CLAVE_COPIADA)) || {};
+      if (typeof mapa !== 'object' || Array.isArray(mapa)) mapa = {};
+      mapa[String(sesion.operator.id)] = id;
+      local(CLAVE_COPIADA, JSON.stringify(mapa));
+    }
+    nodos.forEach(function (el, k) { el.classList.toggle('copiada', k === id); });
+  }
+
   function abrirApp() {
+    cargarCopiada();
     vista('app');
     $('operadorNombre').textContent = String(sesion.operator.name || 'Operador');
     actualizarRed();
@@ -447,7 +468,7 @@
   function tarjeta(it) {
     var id = String(it.id);
     var art = document.createElement('article');
-    art.className = 'item' + (it.fijado ? ' fijada' : '');
+    art.className = 'item' + (it.fijado ? ' fijada' : '') + (id === copiada ? ' copiada' : '');
     art.dataset.id = id;
     var fecha = fechaLegible(it.fecha);
 
@@ -483,6 +504,10 @@
     }
     tiempo.textContent = fecha;
     info.appendChild(tiempo);
+    var chipCopiada = document.createElement('span');
+    chipCopiada.className = 'chip-copiada';
+    chipCopiada.textContent = '✓ Copiada';
+    info.appendChild(chipCopiada);
     if (it.fijado) {
       var chip = document.createElement('span');
       chip.className = 'chip-fijada';
@@ -496,7 +521,7 @@
     bf.setAttribute('aria-pressed', it.fijado ? 'true' : 'false');
     bf.addEventListener('click', function () { fijar(id, !it.fijado, bf); });
     var bc = boton('Copiar', 'btn sec', 'copiar', 'Copiar entrada de ' + fecha);
-    bc.addEventListener('click', function () { copiar(String(it.texto), bc); });
+    bc.addEventListener('click', function () { copiar(String(it.texto), bc, id); });
     var bb = boton('Borrar', 'btn peligro', 'borrar', 'Borrar entrada de ' + fecha);
     bb.addEventListener('click', function () { pedirBorrar(id, bb, fecha); });
     acc.append(bf, bc, bb);
@@ -648,10 +673,11 @@
   }
 
   // ---------- Acciones por entrada ----------
-  function copiar(texto, btn) {
+  function copiar(texto, btn, id) {
     var original = btn.textContent;
     function listo(ok) {
       clearTimeout(btn._t);
+      if (ok && id) marcarCopiada(id);
       btn.textContent = ok ? 'Copiado ✓' : 'No se pudo';
       btn.classList.toggle('ok-flash', ok);
       btn._t = setTimeout(function () {
