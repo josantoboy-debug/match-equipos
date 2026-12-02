@@ -17,7 +17,7 @@ const vm = require('vm');
 const ROOT = path.resolve(__dirname, '..');
 const DIR = path.join(ROOT, 'portapapeles');
 const CODE_GS = path.join(ROOT, 'apps-script', 'portapapeles', 'Code.gs');
-const VERSION = '20261201-clip7';
+const VERSION = '20261202-clip8';
 const NAV_VERSION = '20261201-appnav2';
 const TEST_API = 'https://script.google.com/macros/s/TEST_DEPLOYMENT_NOT_REAL/exec';
 const ECHO = 'https://script.googleusercontent.com/macros/echo';
@@ -453,19 +453,19 @@ async function login(page, opId, pin) {
 
 // Etiqueta sintética (claves ficticias) girada como una foto real: QR WiFi + texto impreso
 const ESC = { ssid: 'LAB-0042', wifi: 'Qw7Tz2pLm9Kx', admin: '&K4D%m%xPHT-' };
-async function fotoEtiqueta(browser, rot) {
+async function fotoEtiqueta(browser, rot, sinQR) {
   const QR = require(process.env.QRCODE_PATH || path.join(process.cwd(), 'node_modules', 'qrcode'));
   const qr = await QR.toDataURL(`WIFI:S:${ESC.ssid};T:WPA;P:${ESC.wifi};;`, { margin: 1, width: 240 });
   const p = await browser.newPage();
   await p.setViewport({ width: 1200, height: 700, deviceScaleFactor: 1 });
   await p.setContent(`<body style="margin:0;background:#222;display:grid;place-items:center;height:700px">
     <div style="transform:rotate(${rot}deg);background:#f4f4f4;border-radius:18px;padding:28px 40px;display:flex;gap:120px;align-items:center;font:30px/1.55 Arial,sans-serif;color:#111">
-      <img src="${qr}" width="240" height="240" alt="">
+      ${sinQR ? '' : `<img src="${qr}" width="240" height="240" alt="">`}
       <div>SSID: ${ESC.ssid}<br>Password: ${ESC.wifi}<br>Login: http://192.168.0.1<br>Username: admin<br>Password: ${ESC.admin.replace(/&/g, '&amp;')}</div>
     </div></body>`, { waitUntil: 'load' });
   const buf = await p.screenshot({ type: 'jpeg', quality: 88 });
   await p.close();
-  const f = path.join(require('os').tmpdir(), `etiqueta-prueba-${rot}.jpg`);
+  const f = path.join(require('os').tmpdir(), `etiqueta-prueba-${rot}${sinQR ? '-sinqr' : ''}.jpg`);
   fs.writeFileSync(f, buf);
   return f;
 }
@@ -509,6 +509,22 @@ async function pruebaEscaner(browser, base, viewport, estadoSrv) {
   assert.strictEqual(admin.valor, ESC.admin, 'OCR de la clave admin (tras reintentar la descarga)');
   assert.strictEqual(admin.largo, '12 caracteres');
   assert.ok(r.vista, 'muestra el recorte de la etiqueta para comparar');
+  // Foto SIN QR (lo habitual: encuadre solo del texto) e inclinada al otro lado: las dos claves salen del texto
+  await page.click('#escCerrar');
+  await (await page.$('#fotoGaleria')).uploadFile(await fotoEtiqueta(browser, 3, true));
+  await esperarFin();
+  const sq = await page.evaluate(() => ({
+    estado: document.querySelector('#escEstado').textContent,
+    filas: [...document.querySelectorAll('.esc-fila')].map(f => ({ t: f.querySelector('strong').textContent, chip: f.querySelector('.esc-chip').textContent, valor: f.querySelector('.esc-valor').textContent, det: (f.querySelector('.esc-detalle') || {}).textContent || '' }))
+  }));
+  assert.ok(/No encontré QR/.test(sq.estado), `estado sin QR: ${sq.estado}`);
+  const adminSQ = sq.filas.find(f => /administración/.test(f.t)), wifiSQ = sq.filas.find(f => /WiFi/.test(f.t));
+  assert.strictEqual(adminSQ && adminSQ.valor, ESC.admin, 'sin QR: clave admin por OCR de línea + votación');
+  assert.strictEqual(wifiSQ && wifiSQ.valor, ESC.wifi, 'sin QR: clave WiFi por OCR de línea + votación');
+  assert.ok(/lecturas coinciden/.test(adminSQ.det), `explica la votación: ${adminSQ.det}`);
+  await page.click('#escCerrar');
+  await (await page.$('#fotoEscaner')).uploadFile(foto);
+  await esperarFin();
   // "Editar" lleva la clave al editor y activa el modo secreto (son contraseñas)
   await tocar(page, '.esc-fila:first-of-type .btn.sec');
   assert.strictEqual(await page.$eval('#txt', t => t.value), ESC.admin);
@@ -878,7 +894,7 @@ async function pruebaPwa(browser, base, estadoSrv) {
   page.on('console', m => { if (m.type() === 'error') consola.push(m.text()); });
   page.on('pageerror', e => consola.push(String(e)));
   await page.goto(`${base}/portapapeles/manifest.json`);
-  await page.evaluate(() => caches.open('portapapeles-shell-20261201-clip6').then(c => c.put('index.html', new Response('VIEJO'))));
+  await page.evaluate(() => caches.open('portapapeles-shell-20261201-clip7').then(c => c.put('index.html', new Response('VIEJO'))));
   await page.goto(`${base}/portapapeles/`, { waitUntil: 'load' });
   const sw = await page.evaluate(async () => {
     const reg = await navigator.serviceWorker.ready;
@@ -886,7 +902,7 @@ async function pruebaPwa(browser, base, estadoSrv) {
     let claves = [];
     for (let i = 0; i < 50; i++) {
       claves = await caches.keys();
-      if (!claves.includes('portapapeles-shell-20261201-clip6')) break;
+      if (!claves.includes('portapapeles-shell-20261201-clip7')) break;
       await new Promise(r => setTimeout(r, 100));
     }
     return { scope: reg.scope, controlado: !!navigator.serviceWorker.controller, claves };
