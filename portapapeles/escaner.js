@@ -1,4 +1,4 @@
-/* Portapapeles personal · escáner de etiquetas · version 20261202-clip10
+/* Portapapeles personal · escáner de etiquetas · version 20261202-clip11
  * Foto de la etiqueta del módem → solo la CLAVE DE ADMINISTRACIÓN (la "Password" que va tras "Username").
  * El QR (zxing-cpp) solo sirve para ubicar y enderezar el texto; la clave WiFi se ignora.
  * Todo se procesa en este dispositivo: la foto nunca sale del navegador.
@@ -8,7 +8,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '20261202-clip10';
+  var VERSION = '20261202-clip11';
   var VENDOR = 'vendor/';
   var MAX_LADO = 2000;      // px del lado mayor al procesar la foto
   var QR_SALIDA = 775;      // ancho del QR en el recorte para el OCR (letra ~ 30-40 px)
@@ -606,13 +606,9 @@
     else hecho(false);
   }
 
-  function marcarSecreto() {
-    var s = $('bSecreto');
-    if (s && s.getAttribute('aria-pressed') !== 'true') s.click();
-  }
-
+  // Lo escaneado se guarda como entrada normal (no caduca). El modo secreto (10 min) queda a elección
+  // del usuario con su botón: no se activa ni se desactiva desde aquí.
   function alEditor(texto) {
-    marcarSecreto(); // lo que sale del escáner son contraseñas
     var ta = $('txt');
     ta.value = texto;
     ta.dispatchEvent(new Event('input', { bubbles: true }));
