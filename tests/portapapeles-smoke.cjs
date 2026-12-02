@@ -17,7 +17,7 @@ const vm = require('vm');
 const ROOT = path.resolve(__dirname, '..');
 const DIR = path.join(ROOT, 'portapapeles');
 const CODE_GS = path.join(ROOT, 'apps-script', 'portapapeles', 'Code.gs');
-const VERSION = '20261202-clip9';
+const VERSION = '20261202-clip10';
 const NAV_VERSION = '20261201-appnav2';
 const TEST_API = 'https://script.google.com/macros/s/TEST_DEPLOYMENT_NOT_REAL/exec';
 const ECHO = 'https://script.googleusercontent.com/macros/echo';
@@ -473,7 +473,7 @@ async function fotoEtiqueta(browser, rot, sinQR) {
 // Foto de escena completa (caso real del 2 dic): etiqueta pequeña, inclinada y en perspectiva, sobre el
 // plástico negro del equipo y junto a un papel claro liso más grande. La 1.ª pasada (PSM 3) no ve texto
 // y la zona clara más grande no es la etiqueta.
-async function fotoEscena(browser) {
+async function fotoEscena(browser, conAviso) {
   const p = await browser.newPage();
   await p.setViewport({ width: 900, height: 1200, deviceScaleFactor: 1 });
   await p.setContent(`<body style="margin:0;width:900px;height:1200px;overflow:hidden;position:relative;background:linear-gradient(160deg,#d6d6d6,#8f8f8f 70%,#c4c4c4)">
@@ -482,10 +482,11 @@ async function fotoEscena(browser) {
     <div style="position:absolute;left:110px;top:540px;transform:perspective(700px) rotateY(20deg) rotate(10deg);background:linear-gradient(90deg,#d0d0d0,#fafafa 40%);border-radius:14px;padding:18px 34px;font:20px/1.45 Arial,sans-serif;color:#111">
       SSID: ${ESC.ssid}<br>Password: ${ESC.wifi}<br>Login: http://192.168.0.1<br>Username: admin<br>Password: ${ESC.admin.replace(/&/g, '&amp;')}</div>
     <div style="position:absolute;left:640px;top:260px;width:500px;height:1100px;background:radial-gradient(#e9e9e9,#d8d8d8);transform:rotate(12deg)"></div>
+    ${conAviso ? `<div style="position:absolute;left:0;top:0;width:900px;padding:28px 36px;box-sizing:border-box;background:#0d1117;color:#e6a0a0;font:30px/1.45 Arial,sans-serif">No encontré contraseñas. Toma la foto más cerca, de frente y sin reflejos.</div>` : ''}
   </body>`, { waitUntil: 'load' });
   const buf = await p.screenshot({ type: 'jpeg', quality: 82 });
   await p.close();
-  const f = path.join(require('os').tmpdir(), 'etiqueta-prueba-escena.jpg');
+  const f = path.join(require('os').tmpdir(), `etiqueta-prueba-escena${conAviso ? '-aviso' : ''}.jpg`);
   fs.writeFileSync(f, buf);
   return f;
 }
@@ -523,7 +524,9 @@ async function pruebaEscaner(browser, base, viewport, estadoSrv) {
   }));
   assert.ok(/QR encontrado/.test(r.estado), `estado: ${r.estado}`);
   assert.strictEqual(estadoSrv.colgadas, 1, 'la descarga del modelo se atascó una vez');
-  assert.deepStrictEqual(r.filas.find(f => f.chip === 'Exacta (QR)'), { chip: 'Exacta (QR)', valor: ESC.wifi, largo: '12 caracteres' }, 'clave WiFi exacta desde el QR');
+  // Solo la clave de administración: la WiFi (QR o texto) no se muestra
+  assert.strictEqual(r.filas.length, 1, `una sola fila (admin): ${JSON.stringify(r.filas)}`);
+  assert.ok(!r.filas.some(f => f.valor === ESC.wifi), 'la clave WiFi no se muestra');
   const admin = r.filas.find(f => f.chip === 'Leída del texto');
   assert.ok(admin, 'debe leer la clave de administración del texto');
   assert.strictEqual(admin.valor, ESC.admin, 'OCR de la clave admin (tras reintentar la descarga)');
@@ -538,18 +541,39 @@ async function pruebaEscaner(browser, base, viewport, estadoSrv) {
     filas: [...document.querySelectorAll('.esc-fila')].map(f => ({ t: f.querySelector('strong').textContent, chip: f.querySelector('.esc-chip').textContent, valor: f.querySelector('.esc-valor').textContent, det: (f.querySelector('.esc-detalle') || {}).textContent || '' }))
   }));
   assert.ok(/No encontré QR/.test(sq.estado), `estado sin QR: ${sq.estado}`);
-  const adminSQ = sq.filas.find(f => /administración/.test(f.t)), wifiSQ = sq.filas.find(f => /WiFi/.test(f.t));
+  const adminSQ = sq.filas.find(f => /administración/.test(f.t));
   assert.strictEqual(adminSQ && adminSQ.valor, ESC.admin, 'sin QR: clave admin por OCR de línea + votación');
-  assert.strictEqual(wifiSQ && wifiSQ.valor, ESC.wifi, 'sin QR: clave WiFi por OCR de línea + votación');
+  assert.strictEqual(sq.filas.length, 1, 'sin QR: solo la fila de administración');
   assert.ok(/lecturas coinciden/.test(adminSQ.det), `explica la votación: ${adminSQ.det}`);
   // Escena completa: hay que localizar la etiqueta (por bordes de texto), leerla como bloque y enderezarla
   await page.click('#escCerrar');
   await (await page.$('#fotoGaleria')).uploadFile(await fotoEscena(browser));
   await esperarFin();
   const esc = await page.evaluate(() => [...document.querySelectorAll('.esc-fila')].map(f => ({ t: f.querySelector('strong').textContent, valor: f.querySelector('.esc-valor').textContent })));
-  const adminE = esc.find(f => /administración/.test(f.t)), wifiE = esc.find(f => /WiFi/.test(f.t));
+  const adminE = esc.find(f => /administración/.test(f.t));
   assert.strictEqual(adminE && adminE.valor, ESC.admin, `escena: clave admin (${JSON.stringify(esc)})`);
-  assert.strictEqual(wifiE && wifiE.valor, ESC.wifi, 'escena: clave WiFi');
+  assert.strictEqual(esc.length, 1, 'escena: solo la fila de administración');
+  // Elección de la clave admin (reglas puras, sin OCR)
+  const eleccion = await page.evaluate((E) => {
+    const el = window.PortapapelesEscaner._elegirAdmin;
+    const c = (texto, palabras) => ({ tipo: 'clave', texto, palabras: palabras || 1, chars: [] });
+    const frase = c('NoencontrecontraseniasTomalafotomascercadefrenteysin', 10);
+    return {
+      soloFrase: el([frase], null),
+      fraseYEtiqueta: (el([frase, c(E.wifi), { tipo: 'usuario', texto: 'admin' }, c(E.admin)], null) || {}).texto,
+      dosSinUsuario: (el([c(E.wifi), c(E.admin)], null) || {}).texto,
+      unaQueEsLaWifi: el([c(E.wifi)], { clave: E.wifi }),
+      unaSinQR: (el([c(E.admin)], null) || {}).sinUsuario,
+      partida: (el([{ tipo: 'usuario', texto: 'admin' }, c(E.admin, 2)], null) || {}).texto
+    };
+  }, ESC);
+  assert.deepStrictEqual(eleccion, { soloFrase: null, fraseYEtiqueta: ESC.admin, dosSinUsuario: ESC.admin, unaQueEsLaWifi: null, unaSinQR: true, partida: ESC.admin }, `elegirAdmin: ${JSON.stringify(eleccion)}`);
+  // Captura con el aviso de la propia app ("No encontré contraseñas…"): esa frase no es una clave
+  await page.click('#escCerrar');
+  await (await page.$('#fotoGaleria')).uploadFile(await fotoEscena(browser, true));
+  await esperarFin();
+  const av = await page.evaluate(() => [...document.querySelectorAll('.esc-fila')].map(f => ({ t: f.querySelector('strong').textContent, valor: f.querySelector('.esc-valor').textContent })));
+  assert.deepStrictEqual(av.map(f => f.valor), [ESC.admin], `captura con aviso: solo la clave admin (${JSON.stringify(av)})`);
   await page.click('#escCerrar');
   await (await page.$('#fotoEscaner')).uploadFile(foto);
   await esperarFin();

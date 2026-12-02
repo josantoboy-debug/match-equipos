@@ -1,4 +1,4 @@
-/* Portapapeles personal · frontend estático (GitHub Pages) · version 20261202-clip9
+/* Portapapeles personal · frontend estático (GitHub Pages) · version 20261202-clip10
  * Acceso: operador + PIN de Match Equipos (Supabase). Al Apps Script solo viaja el token de sesión,
  * por POST text/plain (sin preflight CORS). Cada operador ve únicamente sus entradas.
  * Regla: los datos del usuario nunca se insertan como HTML; todo el DOM se construye
@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '20261202-clip9';
+  var VERSION = '20261202-clip10';
   var CFG = window.PORTAPAPELES_CONFIG || {};
   var API_URL = String(CFG.API_URL || '').trim();
   var SUPABASE_URL = String(CFG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
