@@ -17,7 +17,7 @@ const vm = require('vm');
 const ROOT = path.resolve(__dirname, '..');
 const DIR = path.join(ROOT, 'portapapeles');
 const CODE_GS = path.join(ROOT, 'apps-script', 'portapapeles', 'Code.gs');
-const VERSION = '20261202-clip8';
+const VERSION = '20261202-clip9';
 const NAV_VERSION = '20261201-appnav2';
 const TEST_API = 'https://script.google.com/macros/s/TEST_DEPLOYMENT_NOT_REAL/exec';
 const ECHO = 'https://script.googleusercontent.com/macros/echo';
@@ -470,6 +470,26 @@ async function fotoEtiqueta(browser, rot, sinQR) {
   return f;
 }
 
+// Foto de escena completa (caso real del 2 dic): etiqueta pequeña, inclinada y en perspectiva, sobre el
+// plástico negro del equipo y junto a un papel claro liso más grande. La 1.ª pasada (PSM 3) no ve texto
+// y la zona clara más grande no es la etiqueta.
+async function fotoEscena(browser) {
+  const p = await browser.newPage();
+  await p.setViewport({ width: 900, height: 1200, deviceScaleFactor: 1 });
+  await p.setContent(`<body style="margin:0;width:900px;height:1200px;overflow:hidden;position:relative;background:linear-gradient(160deg,#d6d6d6,#8f8f8f 70%,#c4c4c4)">
+    <svg width="0" height="0"><filter id="t"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2"/><feColorMatrix values="0 0 0 0 0.25 0 0 0 0 0.25 0 0 0 0 0.25 0 0 0 0.9 0"/></filter></svg>
+    <div style="position:absolute;left:-120px;top:-80px;width:900px;height:900px;background:#1b1b1b;transform:rotate(-8deg);border-radius:40px;box-shadow:0 0 40px #000;overflow:hidden"><svg width="900" height="900"><rect width="900" height="900" filter="url(#t)"/></svg></div>
+    <div style="position:absolute;left:110px;top:540px;transform:perspective(700px) rotateY(20deg) rotate(10deg);background:linear-gradient(90deg,#d0d0d0,#fafafa 40%);border-radius:14px;padding:18px 34px;font:20px/1.45 Arial,sans-serif;color:#111">
+      SSID: ${ESC.ssid}<br>Password: ${ESC.wifi}<br>Login: http://192.168.0.1<br>Username: admin<br>Password: ${ESC.admin.replace(/&/g, '&amp;')}</div>
+    <div style="position:absolute;left:640px;top:260px;width:500px;height:1100px;background:radial-gradient(#e9e9e9,#d8d8d8);transform:rotate(12deg)"></div>
+  </body>`, { waitUntil: 'load' });
+  const buf = await p.screenshot({ type: 'jpeg', quality: 82 });
+  await p.close();
+  const f = path.join(require('os').tmpdir(), 'etiqueta-prueba-escena.jpg');
+  fs.writeFileSync(f, buf);
+  return f;
+}
+
 // Sin interceptación de red: con ella, las peticiones del Web Worker del OCR se cuelgan de forma
 // intermitente en Puppeteer (medido: 8/8 OK sin interceptar). Config inválida → la página no llama
 // a ningún backend; el escáner es 100 % local. El servidor de prueba cuelga la 1.ª descarga del modelo.
@@ -522,6 +542,14 @@ async function pruebaEscaner(browser, base, viewport, estadoSrv) {
   assert.strictEqual(adminSQ && adminSQ.valor, ESC.admin, 'sin QR: clave admin por OCR de línea + votación');
   assert.strictEqual(wifiSQ && wifiSQ.valor, ESC.wifi, 'sin QR: clave WiFi por OCR de línea + votación');
   assert.ok(/lecturas coinciden/.test(adminSQ.det), `explica la votación: ${adminSQ.det}`);
+  // Escena completa: hay que localizar la etiqueta (por bordes de texto), leerla como bloque y enderezarla
+  await page.click('#escCerrar');
+  await (await page.$('#fotoGaleria')).uploadFile(await fotoEscena(browser));
+  await esperarFin();
+  const esc = await page.evaluate(() => [...document.querySelectorAll('.esc-fila')].map(f => ({ t: f.querySelector('strong').textContent, valor: f.querySelector('.esc-valor').textContent })));
+  const adminE = esc.find(f => /administración/.test(f.t)), wifiE = esc.find(f => /WiFi/.test(f.t));
+  assert.strictEqual(adminE && adminE.valor, ESC.admin, `escena: clave admin (${JSON.stringify(esc)})`);
+  assert.strictEqual(wifiE && wifiE.valor, ESC.wifi, 'escena: clave WiFi');
   await page.click('#escCerrar');
   await (await page.$('#fotoEscaner')).uploadFile(foto);
   await esperarFin();

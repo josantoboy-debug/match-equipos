@@ -1,4 +1,4 @@
-/* Portapapeles personal · escáner de etiquetas · version 20261202-clip8
+/* Portapapeles personal · escáner de etiquetas · version 20261202-clip9
  * Foto de la etiqueta del módem → QR (datos WiFi exactos, zxing-cpp) + OCR del texto ("Password: …", Tesseract).
  * Todo se procesa en este dispositivo: la foto nunca sale del navegador.
  * Las librerías (zxing-wasm, Tesseract) se cargan solo al usar el escáner, desde /portapapeles/vendor/.
@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '20261202-clip8';
+  var VERSION = '20261202-clip9';
   var VENDOR = 'vendor/';
   var MAX_LADO = 2000;      // px del lado mayor al procesar la foto
   var QR_SALIDA = 775;      // ancho del QR en el recorte para el OCR (letra ~ 30-40 px)
@@ -246,9 +246,12 @@
     return realzar(o);
   }
 
-  // Sin QR: la etiqueta es la zona blanca conectada más grande. Su eje principal (momentos de 2.º orden)
-  // da el ángulo del texto y su extensión el recorte. Devuelve null si no hay una zona clara.
-  function buscarEtiqueta(c) {
+  // Sin QR: candidatas a etiqueta = zonas claras conectadas grandes. Su eje principal (momentos de
+  // 2.º orden) da el ángulo; su extensión, el recorte. Se ordenan por densidad de bordes claro/oscuro
+  // en su interior (el texto impreso da muchos): un fondo liso o una sombra casi no los tiene.
+  // Medido en una foto real: etiqueta 0,099; papel con sombra 0,002.
+  var BORDES_MIN = 0.01;
+  function buscarEtiquetas(c) {
     var f = Math.min(1, 480 / Math.max(c.width, c.height));
     var w = Math.max(1, Math.round(c.width * f)), h = Math.max(1, Math.round(c.height * f));
     var t = document.createElement('canvas'); t.width = w; t.height = h;
@@ -256,7 +259,6 @@
     x.drawImage(c, 0, 0, w, h);
     var p = x.getImageData(0, 0, w, h).data, n = w * h, g = new Uint8Array(n), hist = new Array(256).fill(0), i;
     for (i = 0; i < n; i++) { g[i] = (p[i * 4] * 299 + p[i * 4 + 1] * 587 + p[i * 4 + 2] * 114) / 1000 | 0; hist[g[i]]++; }
-    // Otsu, y exigir que sea claro de verdad (la etiqueta es blanca)
     var suma = 0, sB = 0, wB = 0, mejor = 0, um = 128, tt;
     for (tt = 0; tt < 256; tt++) suma += tt * hist[tt];
     for (tt = 0; tt < 256; tt++) {
@@ -265,8 +267,7 @@
       if (v > mejor) { mejor = v; um = tt; }
     }
     um = Math.max(um, 120);
-    // Componentes conexas (4-vecinos) de los píxeles claros; el texto negro queda dentro como huecos
-    var etq = new Int32Array(n), pila = new Int32Array(n), mejorId = 0, mejorArea = 0, id = 0;
+    var etq = new Int32Array(n), pila = new Int32Array(n), id = 0, areas = [0];
     for (i = 0; i < n; i++) {
       if (etq[i] || g[i] <= um) continue;
       id++; var area = 0, sp = 0; pila[sp++] = i; etq[i] = id;
@@ -277,22 +278,40 @@
         if (k >= w && !etq[k - w] && g[k - w] > um) { etq[k - w] = id; pila[sp++] = k - w; }
         if (k < n - w && !etq[k + w] && g[k + w] > um) { etq[k + w] = id; pila[sp++] = k + w; }
       }
-      if (area > mejorArea) { mejorArea = area; mejorId = id; }
+      areas.push(area);
     }
-    if (mejorArea < n * 0.03 || mejorArea > n * 0.85) return null; // nada claro, o todo es fondo blanco
-    var sx = 0, sy = 0, xx = 0, yy = 0, xy = 0, yv, xv;
-    for (i = 0; i < n; i++) if (etq[i] === mejorId) { xv = i % w; yv = (i / w) | 0; sx += xv; sy += yv; }
-    var mx = sx / mejorArea, my = sy / mejorArea;
-    for (i = 0; i < n; i++) if (etq[i] === mejorId) { xv = i % w - mx; yv = ((i / w) | 0) - my; xx += xv * xv; yy += yv * yv; xy += xv * yv; }
-    var ang = 0.5 * Math.atan2(2 * xy, xx - yy);
-    if (Math.abs(ang) > Math.PI / 4) return null; // etiqueta de canto: mejor la foto completa
-    var co = Math.cos(ang), se = Math.sin(ang), us = [], vs = [];
-    for (i = 0; i < n; i++) if (etq[i] === mejorId) { xv = i % w - mx; yv = ((i / w) | 0) - my; us.push(xv * co + yv * se); vs.push(-xv * se + yv * co); }
-    us.sort(function (a, b) { return a - b; }); vs.sort(function (a, b) { return a - b; });
+    var ids = [];
+    for (i = 1; i <= id; i++) if (areas[i] >= n * 0.02 && areas[i] <= n * 0.85) ids.push(i);
+    ids.sort(function (a, b2) { return areas[b2] - areas[a]; });
     var q = function (a, r) { return a[Math.min(a.length - 1, Math.max(0, Math.round(r * (a.length - 1))))]; };
-    var u0 = q(us, 0.01), u1 = q(us, 0.99), v0 = q(vs, 0.01), v1 = q(vs, 0.99);
-    if (u1 - u0 < (v1 - v0) * 1.3) return null; // la etiqueta es apaisada; si no, no es ella
-    return { cx: mx / f, cy: my / f, ang: ang, u0: u0 / f, u1: u1 / f, v0: v0 / f, v1: v1 / f };
+    var lista = [];
+    ids.slice(0, 5).forEach(function (cid) {
+      var A = areas[cid], sx = 0, sy = 0, xx = 0, yy = 0, xy = 0, xv, yv, j;
+      for (j = 0; j < n; j++) if (etq[j] === cid) { sx += j % w; sy += (j / w) | 0; }
+      var mx = sx / A, my = sy / A;
+      for (j = 0; j < n; j++) if (etq[j] === cid) { xv = j % w - mx; yv = ((j / w) | 0) - my; xx += xv * xv; yy += yv * yv; xy += xv * yv; }
+      var ang = 0.5 * Math.atan2(2 * xy, xx - yy);
+      if (Math.abs(ang) > Math.PI / 4) return;
+      var co = Math.cos(ang), se = Math.sin(ang), us = [], vs = [];
+      for (j = 0; j < n; j++) if (etq[j] === cid) { xv = j % w - mx; yv = ((j / w) | 0) - my; us.push(xv * co + yv * se); vs.push(-xv * se + yv * co); }
+      us.sort(function (a, b2) { return a - b2; }); vs.sort(function (a, b2) { return a - b2; });
+      var u0 = q(us, 0.01), u1 = q(us, 0.99), v0 = q(vs, 0.01), v1 = q(vs, 0.99);
+      if (u1 - u0 < (v1 - v0) * 1.3) return;
+      // bordes horizontales claro↔oscuro dentro del rectángulo interior (10 % de margen)
+      var iu0 = u0 + (u1 - u0) * 0.1, iu1 = u1 - (u1 - u0) * 0.1, iv0 = v0 + (v1 - v0) * 0.1, iv1 = v1 - (v1 - v0) * 0.1;
+      var dentro = 0, bordes = 0, uu, vv;
+      for (j = 0; j < n; j++) {
+        xv = j % w - mx; yv = ((j / w) | 0) - my; uu = xv * co + yv * se; vv = -xv * se + yv * co;
+        if (uu < iu0 || uu > iu1 || vv < iv0 || vv > iv1) continue;
+        dentro++;
+        if (j % w < w - 1 && (g[j] > um) !== (g[j + 1] > um)) bordes++;
+      }
+      var dens = dentro ? bordes / dentro : 0;
+      if (dens < BORDES_MIN) return;
+      lista.push({ cx: mx / f, cy: my / f, ang: ang, u0: u0 / f, u1: u1 / f, v0: v0 / f, v1: v1 / f, bordes: dens });
+    });
+    lista.sort(function (a, b2) { return b2.bordes - a.bordes; });
+    return lista.slice(0, 3);
   }
 
   function recorteEtiqueta(c, e) {
@@ -426,17 +445,26 @@
     return res;
   }
 
-  var PSM_AUTO = '3', PSM_LINEA = '7';
+  var PSM_AUTO = '3', PSM_BLOQUE = '6', PSM_LINEA = '7';
   // Caracteres posibles en una clave de etiqueta: sin espacios ni signos que el OCR confunde con manchas (. , ; : ' " ` | ? /)
   var PERMITIDOS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-%&$#@!*+=_';
   var PERMITIDOS_LINEA = PERMITIDOS + ':'; // ":" solo para separar la etiqueta del valor
 
-  function reconocer(lienzo, preferido) {
+  // bloque: en un recorte de etiqueta, si el análisis de página (PSM 3) no ve texto —lo toma todo como
+  // imagen por las zonas negras del equipo—, se repite como bloque uniforme (PSM 6).
+  function reconocer(lienzo, preferido, bloque) {
     var w;
-    return obtenerWorker().then(function (x) { w = x; return w.setParameters({ tessedit_pageseg_mode: PSM_AUTO, tessedit_char_whitelist: '' }); })
-      .then(function () { return w.recognize(lienzo); })
-      .then(function (r) {
-        var lista = campos(r.data);
+    var leer = function (psm) {
+      return w.setParameters({ tessedit_pageseg_mode: psm, tessedit_char_whitelist: '' })
+        .then(function () { return w.recognize(lienzo); })
+        .then(function (r) { return campos(r.data); });
+    };
+    return obtenerWorker().then(function (x) { w = x; return leer(PSM_AUTO); })
+      .then(function (lista) {
+        if (!bloque || lista.some(function (f) { return f.tipo === 'clave'; })) return lista;
+        return leer(PSM_BLOQUE).then(function (l6) { return w.setParameters({ tessedit_pageseg_mode: PSM_AUTO }).then(function () { return l6; }); });
+      })
+      .then(function (lista) {
         var claves = lista.filter(function (f) { return f.tipo === 'clave' && f.geo; });
         // 2.ª pasada solo sobre cada línea "Password", una detrás de otra (el lector es uno)
         return claves.reduce(function (cadena, f) {
@@ -719,11 +747,24 @@
       var todo = escalar(lienzo, 2400);
       return reconocer(todo).then(function (lista) {
         if (hayClave(lista)) return { lista: lista, img: todo };
-        var e = buscarEtiqueta(lienzo);
-        if (!e) return { lista: lista, img: todo };
-        estado('Buscando la etiqueta en la foto…');
-        var etiquetaImg = recorteEtiqueta(lienzo, e);
-        return reconocer(etiquetaImg).then(function (l2) { return hayClave(l2) ? { lista: l2, img: etiquetaImg } : { lista: lista, img: todo }; });
+        var candidatas = buscarEtiquetas(lienzo);
+        if (candidatas.length) estado('Buscando la etiqueta en la foto…');
+        var probar = function (k) {
+          if (k >= candidatas.length) return { lista: lista, img: todo };
+          var etiquetaImg = recorteEtiqueta(lienzo, candidatas[k]);
+          return reconocer(etiquetaImg, 0, true).then(function (l2) {
+            if (!hayClave(l2)) return probar(k + 1);
+            // El eje de la zona blanca es aproximado (la etiqueta se ve en perspectiva): se corrige con
+            // la inclinación real de los renglones leídos y se lee de nuevo el recorte ya derecho.
+            var angs = l2.filter(function (f) { return f.geo; }).map(function (f) { return f.geo.ang; }).sort(function (a, b) { return a - b; });
+            var resto = angs.length ? angs[angs.length >> 1] : 0;
+            if (Math.abs(resto) < 0.035) return { lista: l2, img: etiquetaImg };
+            var e2 = Object.assign({}, candidatas[k], { ang: candidatas[k].ang + resto });
+            var derecha = recorteEtiqueta(lienzo, e2);
+            return reconocer(derecha, 0, true).then(function (l3) { return hayClave(l3) ? { lista: l3, img: derecha } : { lista: l2, img: etiquetaImg }; });
+          });
+        };
+        return probar(0);
       });
     }).then(function (x) {
       ultimo = interpretar(x.lista, qr);
