@@ -1,5 +1,6 @@
-/* Portapapeles personal · escáner de etiquetas · version 20261202-clip9
- * Foto de la etiqueta del módem → QR (datos WiFi exactos, zxing-cpp) + OCR del texto ("Password: …", Tesseract).
+/* Portapapeles personal · escáner de etiquetas · version 20261202-clip10
+ * Foto de la etiqueta del módem → solo la CLAVE DE ADMINISTRACIÓN (la "Password" que va tras "Username").
+ * El QR (zxing-cpp) solo sirve para ubicar y enderezar el texto; la clave WiFi se ignora.
  * Todo se procesa en este dispositivo: la foto nunca sale del navegador.
  * Las librerías (zxing-wasm, Tesseract) se cargan solo al usar el escáner, desde /portapapeles/vendor/.
  * El DOM se construye con createElement/textContent; nada de HTML con datos de la foto.
@@ -7,7 +8,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '20261202-clip9';
+  var VERSION = '20261202-clip10';
   var VENDOR = 'vendor/';
   var MAX_LADO = 2000;      // px del lado mayor al procesar la foto
   var QR_SALIDA = 775;      // ancho del QR en el recorte para el OCR (letra ~ 30-40 px)
@@ -440,7 +441,9 @@
         x0: lb.x0, xv: eb.x1, x1: lb.x1, y0: lb.y0, y1: lb.y1,
         ang: (bl.x1 > bl.x0) ? Math.atan2(bl.y1 - bl.y0, bl.x1 - bl.x0) : 0
       } : null;
-      res.push({ tipo: tipo, chars: valor, conf: confPalabra, geo: geo, texto: valor.map(function (s) { return s.c; }).join('') });
+      var nPal = 0;
+      for (i = corte + 1; i < sims.length; i++) if (sims[i] && (i === corte + 1 || !sims[i - 1])) nPal++;
+      res.push({ tipo: tipo, chars: valor, conf: confPalabra, geo: geo, palabras: nPal, texto: valor.map(function (s) { return s.c; }).join('') });
     });
     return res;
   }
@@ -452,7 +455,27 @@
 
   // bloque: en un recorte de etiqueta, si el análisis de página (PSM 3) no ve texto —lo toma todo como
   // imagen por las zonas negras del equipo—, se repite como bloque uniforme (PSM 6).
-  function reconocer(lienzo, preferido, bloque) {
+  // ---------- Elegir la clave de administración ----------
+  // Una clave de etiqueta tiene 6–20 caracteres y como mucho 3 trozos (el OCR a veces la parte). Así se
+  // descartan frases que contienen "contraseña" (p. ej. una captura de pantalla con el texto de la app).
+  function plausible(f) { return f.tipo === 'clave' && f.texto.length >= 6 && f.texto.length <= 20 && (f.palabras || 1) <= 3; }
+  function parecida(a, b) { return !!a && !!b && distancia(a, b) <= 2; }
+  // Orden en la etiqueta: SSID, Password (WiFi), Login, Username, Password (admin).
+  // 1) la clave tras "Username"; 2) con dos o más claves, la última; 3) con una sola: es la admin salvo
+  // que coincida con la WiFi del QR.
+  function elegirAdmin(lista, qr) {
+    var vioUsuario = false, trasUsuario = null, claves = [];
+    lista.forEach(function (f) {
+      if (f.tipo === 'usuario') vioUsuario = true;
+      else if (plausible(f)) { claves.push(f); if (vioUsuario && !trasUsuario) trasUsuario = f; }
+    });
+    if (trasUsuario) return trasUsuario;
+    if (claves.length >= 2) return claves[claves.length - 1];
+    if (claves.length === 1 && !(qr && parecida(claves[0].texto, qr.clave))) { claves[0].sinUsuario = true; return claves[0]; }
+    return null;
+  }
+
+  function reconocer(lienzo, qr, bloque) {
     var w;
     var leer = function (psm) {
       return w.setParameters({ tessedit_pageseg_mode: psm, tessedit_char_whitelist: '' })
@@ -461,15 +484,18 @@
     };
     return obtenerWorker().then(function (x) { w = x; return leer(PSM_AUTO); })
       .then(function (lista) {
-        if (!bloque || lista.some(function (f) { return f.tipo === 'clave'; })) return lista;
+        if (!bloque || elegirAdmin(lista, qr)) return lista;
         return leer(PSM_BLOQUE).then(function (l6) { return w.setParameters({ tessedit_pageseg_mode: PSM_AUTO }).then(function () { return l6; }); });
       })
       .then(function (lista) {
-        var claves = lista.filter(function (f) { return f.tipo === 'clave' && f.geo; });
-        // 2.ª pasada solo sobre cada línea "Password", una detrás de otra (el lector es uno)
-        return claves.reduce(function (cadena, f) {
-          return cadena.then(function () { return refinar(w, lienzo, f, preferido); });
-        }, Promise.resolve()).then(function () { return lista; });
+        // 2.ª pasada (5 variantes + voto) SOLO sobre la línea de la clave de administración
+        var admin = elegirAdmin(lista, qr);
+        lista.admin = admin;
+        if (!admin || !admin.geo) return lista;
+        return refinar(w, lienzo, admin, LARGO_HABITUAL).then(function () {
+          if (!plausible(admin)) lista.admin = null; // la lectura fina no parece una clave
+          return lista;
+        });
       });
   }
 
@@ -555,27 +581,8 @@
 
   // ---------- Resultado ----------
   function interpretar(lista, qr) {
-    var out = { wifi: null, admin: null, usuario: '', login: '', ssid: '' };
-    var vioUsuario = false;
-    lista.forEach(function (f) {
-      if (f.tipo === 'ssid' && !out.ssid) out.ssid = f.texto;
-      else if (f.tipo === 'usuario') { out.usuario = f.texto; vioUsuario = true; }
-      else if (f.tipo === 'login') out.login = f.texto;
-      else if (f.tipo === 'clave') {
-        if (vioUsuario && !out.admin) out.admin = f;
-        else if (!out.wifi) out.wifi = f;
-        else if (!out.admin) out.admin = f;
-      }
-    });
-    if (qr) {
-      out.qr = qr;
-      // la clave WiFi del QR es exacta; el OCR de esa misma línea sirve para medir la lectura
-      out.ocrWifiCoincide = out.wifi ? out.wifi.texto === qr.clave : null;
-      if (out.wifi && !out.admin && out.wifi.texto !== qr.clave && !vioUsuario) {
-        // si solo hay una clave impresa y no es la WiFi, es la de administración
-        out.admin = out.wifi; out.wifi = null; out.ocrWifiCoincide = null;
-      }
-    }
+    var out = { admin: lista.admin || null, usuario: '', qr: qr || null };
+    lista.forEach(function (f) { if (f.tipo === 'usuario' && !out.usuario) out.usuario = f.texto; });
     return out;
   }
 
@@ -676,10 +683,9 @@
     var dudosos = f.chars.filter(function (s) { return s.conf < CONF_MIN; }).length;
     var d = f.total ? (f.votos === f.total ? 'Las ' + f.total + ' lecturas coinciden. ' : f.votos + ' de ' + f.total + ' lecturas coinciden. ') : '';
     d += dudosos ? dudosos + ' carácter(es) en ámbar: las lecturas no coinciden ahí, compáralos con la foto.' : 'Revisa los subrayados contra la foto (x/X, q/Q, 0/O, 6/b, -).';
-    var esperado = (r.qr && r.qr.clave && r.qr.clave.length) || LARGO_HABITUAL;
+    var esperado = LARGO_HABITUAL;
     if (f.texto.length !== esperado) d += ' Ojo: estas etiquetas suelen traer claves de ' + esperado + ' caracteres y aquí hay ' + f.texto.length + '.';
-    if (f === r.admin && r.ocrWifiCoincide === false) d += ' La lectura de la clave WiFi no coincidió con el QR: revisa esta con más cuidado.';
-    if (f === r.admin && r.ocrWifiCoincide === true) d += ' La lectura de la clave WiFi coincidió con el QR ✓.';
+    if (f.sinUsuario) d += ' No vi la línea "Username": comprueba en la foto que sea la clave de administración.';
     return d;
   }
 
@@ -697,19 +703,11 @@
     if (r.admin) {
       hay = true;
       cont.appendChild(filaResultado('Clave de administración' + (r.usuario ? ' (usuario ' + r.usuario + ')' : ''), 'Leída del texto', r.admin.texto, r.admin.chars, false, detalle(r.admin, r)));
-
-    }
-    if (r.qr && r.qr.clave) {
-      hay = true;
-      cont.appendChild(filaResultado('Clave WiFi' + (r.qr.ssid ? ' · ' + r.qr.ssid : ''), 'Exacta (QR)', r.qr.clave, null, true, ''));
-    } else if (r.wifi) {
-      hay = true;
-      cont.appendChild(filaResultado('Clave WiFi' + (r.ssid ? ' · ' + r.ssid : ''), 'Leída del texto', r.wifi.texto, r.wifi.chars, false, detalle(r.wifi, r)));
     }
     if (!hay) {
-      estado('No encontré contraseñas. Toma la foto más cerca, de frente y sin reflejos.', 'error');
+      estado('No encontré la clave de administración. Toma la foto de la etiqueta más cerca, de frente y sin reflejos.', 'error');
     } else {
-      estado(r.qr ? 'Listo. QR encontrado: la clave WiFi es exacta.' : 'Listo. No encontré QR: todo es lectura de texto, revísalo con la foto.', 'ok');
+      estado(r.qr ? 'Listo. QR encontrado (solo para ubicar el texto): clave de administración leída, revísala con la foto.' : 'Listo. No encontré QR: clave de administración leída del texto, revísala con la foto.', 'ok');
     }
     $('escLeyenda').hidden = !hay;
   }
@@ -735,24 +733,24 @@
       estado('Leyendo el texto…');
       if (q) {
         var der = recorte(lienzo, q.loc, ZONA_DER);
-        return reconocer(der, (qr && qr.clave && qr.clave.length) || 0).then(function (lista) {
-          if (lista.some(function (f) { return f.tipo === 'clave'; })) return { lista: lista, img: der };
+        return reconocer(der, qr).then(function (lista) {
+          if (lista.admin) return { lista: lista, img: der };
           var izq = recorte(lienzo, q.loc, ZONA_IZQ);
-          return reconocer(izq, (qr && qr.clave && qr.clave.length) || 0).then(function (l2) { return { lista: l2, img: izq }; });
+          return reconocer(izq, qr).then(function (l2) { return { lista: l2, img: izq }; });
         });
       }
       // Sin QR: 1.º la foto completa (medido: mejor cuando el OCR encuentra los renglones);
       // si no encuentra ninguna clave, se localiza la etiqueta (zona blanca) y se lee enderezada.
-      var hayClave = function (l) { return l.some(function (f) { return f.tipo === 'clave'; }); };
+      var hayClave = function (l) { return !!l.admin; };
       var todo = escalar(lienzo, 2400);
-      return reconocer(todo).then(function (lista) {
+      return reconocer(todo, qr).then(function (lista) {
         if (hayClave(lista)) return { lista: lista, img: todo };
         var candidatas = buscarEtiquetas(lienzo);
         if (candidatas.length) estado('Buscando la etiqueta en la foto…');
         var probar = function (k) {
           if (k >= candidatas.length) return { lista: lista, img: todo };
           var etiquetaImg = recorteEtiqueta(lienzo, candidatas[k]);
-          return reconocer(etiquetaImg, 0, true).then(function (l2) {
+          return reconocer(etiquetaImg, qr, true).then(function (l2) {
             if (!hayClave(l2)) return probar(k + 1);
             // El eje de la zona blanca es aproximado (la etiqueta se ve en perspectiva): se corrige con
             // la inclinación real de los renglones leídos y se lee de nuevo el recorte ya derecho.
@@ -761,7 +759,7 @@
             if (Math.abs(resto) < 0.035) return { lista: l2, img: etiquetaImg };
             var e2 = Object.assign({}, candidatas[k], { ang: candidatas[k].ang + resto });
             var derecha = recorteEtiqueta(lienzo, e2);
-            return reconocer(derecha, 0, true).then(function (l3) { return hayClave(l3) ? { lista: l3, img: derecha } : { lista: l2, img: etiquetaImg }; });
+            return reconocer(derecha, qr, true).then(function (l3) { return hayClave(l3) ? { lista: l3, img: derecha } : { lista: l2, img: etiquetaImg }; });
           });
         };
         return probar(0);
@@ -819,7 +817,7 @@
     });
   }
 
-  window.PortapapelesEscaner = { get _ultimo() { return ultimo; }, procesar: procesar, _leerWifi: leerWifi, _campos: campos, _interpretar: interpretar };
+  window.PortapapelesEscaner = { get _ultimo() { return ultimo; }, procesar: procesar, _leerWifi: leerWifi, _campos: campos, _interpretar: interpretar, _elegirAdmin: elegirAdmin };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', iniciar, { once: true });
   else iniciar();
 })();

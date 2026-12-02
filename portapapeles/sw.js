@@ -1,11 +1,11 @@
-/* Portapapeles personal · service worker · version 20261202-clip9
+/* Portapapeles personal · service worker · version 20261202-clip10
  * Solo guarda el "cascarón" de esta carpeta (HTML, CSS, JS, íconos) para poder abrir la PWA
  * sin red. Red primero: con conexión siempre se sirve la versión publicada más reciente.
  * Nunca intercepta la API (POST a script.google.com) ni guarda datos del usuario.
  */
 'use strict';
 
-var VERSION = '20261202-clip9';
+var VERSION = '20261202-clip10';
 var PREFIJO = 'portapapeles-shell-';
 var CACHE = PREFIJO + VERSION;
 var SHELL = [
