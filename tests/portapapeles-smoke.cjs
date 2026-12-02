@@ -17,7 +17,7 @@ const vm = require('vm');
 const ROOT = path.resolve(__dirname, '..');
 const DIR = path.join(ROOT, 'portapapeles');
 const CODE_GS = path.join(ROOT, 'apps-script', 'portapapeles', 'Code.gs');
-const VERSION = '20261202-clip10';
+const VERSION = '20261202-clip11';
 const NAV_VERSION = '20261201-appnav2';
 const TEST_API = 'https://script.google.com/macros/s/TEST_DEPLOYMENT_NOT_REAL/exec';
 const ECHO = 'https://script.googleusercontent.com/macros/echo';
@@ -577,10 +577,11 @@ async function pruebaEscaner(browser, base, viewport, estadoSrv) {
   await page.click('#escCerrar');
   await (await page.$('#fotoEscaner')).uploadFile(foto);
   await esperarFin();
-  // "Editar" lleva la clave al editor y activa el modo secreto (son contraseñas)
+  // "Editar" lleva la clave al editor SIN activar el modo secreto (pedido del usuario: a veces tarda más de 10 min)
   await tocar(page, '.esc-fila:first-of-type .btn.sec');
   assert.strictEqual(await page.$eval('#txt', t => t.value), ESC.admin);
-  assert.strictEqual(await page.$eval('#bSecreto', b => b.getAttribute('aria-pressed')), 'true');
+  assert.strictEqual(await page.$eval('#bSecreto', b => b.getAttribute('aria-pressed')), 'false', 'lo escaneado no se marca como secreto');
+  assert.strictEqual(await page.$eval('#bGuardar', b => b.textContent), 'Guardar');
   await page.$eval('#txt', t => { t.value = ''; t.dispatchEvent(new Event('input')); });
   // Pegar una imagen con Ctrl+V también la escanea
   await page.click('#escCerrar');
