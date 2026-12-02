@@ -1,4 +1,4 @@
-/* Portapapeles personal · escáner de etiquetas · version 20261201-clip7
+/* Portapapeles personal · escáner de etiquetas · version 20261202-clip8
  * Foto de la etiqueta del módem → QR (datos WiFi exactos, zxing-cpp) + OCR del texto ("Password: …", Tesseract).
  * Todo se procesa en este dispositivo: la foto nunca sale del navegador.
  * Las librerías (zxing-wasm, Tesseract) se cargan solo al usar el escáner, desde /portapapeles/vendor/.
@@ -7,19 +7,21 @@
 (function () {
   'use strict';
 
-  var VERSION = '20261201-clip7';
+  var VERSION = '20261202-clip8';
   var VENDOR = 'vendor/';
   var MAX_LADO = 2000;      // px del lado mayor al procesar la foto
   var QR_SALIDA = 775;      // ancho del QR en el recorte para el OCR (letra ~ 30-40 px)
-  var CONF_MIN = 70;        // confianza (%) por debajo de la cual un carácter se marca en ámbar
+  var CONF_MIN = 100;       // % de lecturas que deben coincidir en un carácter; si no, se marca en ámbar
+  var LARGO_HABITUAL = 12;  // claves de las etiquetas Sagemcom vistas: 26/26 de 12 caracteres (solo desempata)
   var MISMA_FORMA = 'cosvwxzkpuCOSVWXZKPU'; // mayúscula y minúscula casi iguales
-  var PARECIDOS = '0O1lI|5S2Z8B-_.7/';
+  var PARECIDOS = '0O1lI|5S2Z8B-_.7/qQ9g6b'; // q/Q y 6/b/9/g: confusiones vistas en etiquetas reales
   // Zona de texto respecto al QR (unidades = lado del QR): a su derecha y un poco por encima
   var ZONA_DER = { x0: 1.05, x1: 5.3, y0: -0.45, y1: 1.25 };
   var ZONA_IZQ = { x0: -4.3, x1: -0.05, y0: -0.45, y1: 1.25 };
 
   var worker = null;
   var trabajando = false;
+  var ultimo = null; // último resultado interpretado (diagnóstico local)
   // Si la descarga del lector se cuelga (red móvil inestable), no esperar para siempre: plazo + 1 reintento
   var PLAZO_LECTOR = (window.PORTAPAPELES_CONFIG && window.PORTAPAPELES_CONFIG.ESCANER_PLAZO_MS) || 60000;
 
@@ -244,6 +246,70 @@
     return realzar(o);
   }
 
+  // Sin QR: la etiqueta es la zona blanca conectada más grande. Su eje principal (momentos de 2.º orden)
+  // da el ángulo del texto y su extensión el recorte. Devuelve null si no hay una zona clara.
+  function buscarEtiqueta(c) {
+    var f = Math.min(1, 480 / Math.max(c.width, c.height));
+    var w = Math.max(1, Math.round(c.width * f)), h = Math.max(1, Math.round(c.height * f));
+    var t = document.createElement('canvas'); t.width = w; t.height = h;
+    var x = t.getContext('2d', { willReadFrequently: true });
+    x.drawImage(c, 0, 0, w, h);
+    var p = x.getImageData(0, 0, w, h).data, n = w * h, g = new Uint8Array(n), hist = new Array(256).fill(0), i;
+    for (i = 0; i < n; i++) { g[i] = (p[i * 4] * 299 + p[i * 4 + 1] * 587 + p[i * 4 + 2] * 114) / 1000 | 0; hist[g[i]]++; }
+    // Otsu, y exigir que sea claro de verdad (la etiqueta es blanca)
+    var suma = 0, sB = 0, wB = 0, mejor = 0, um = 128, tt;
+    for (tt = 0; tt < 256; tt++) suma += tt * hist[tt];
+    for (tt = 0; tt < 256; tt++) {
+      wB += hist[tt]; if (!wB) continue; var wF = n - wB; if (!wF) break;
+      sB += tt * hist[tt]; var d = sB / wB - (suma - sB) / wF, v = wB * wF * d * d;
+      if (v > mejor) { mejor = v; um = tt; }
+    }
+    um = Math.max(um, 120);
+    // Componentes conexas (4-vecinos) de los píxeles claros; el texto negro queda dentro como huecos
+    var etq = new Int32Array(n), pila = new Int32Array(n), mejorId = 0, mejorArea = 0, id = 0;
+    for (i = 0; i < n; i++) {
+      if (etq[i] || g[i] <= um) continue;
+      id++; var area = 0, sp = 0; pila[sp++] = i; etq[i] = id;
+      while (sp) {
+        var k = pila[--sp], kx = k % w; area++;
+        if (kx > 0 && !etq[k - 1] && g[k - 1] > um) { etq[k - 1] = id; pila[sp++] = k - 1; }
+        if (kx < w - 1 && !etq[k + 1] && g[k + 1] > um) { etq[k + 1] = id; pila[sp++] = k + 1; }
+        if (k >= w && !etq[k - w] && g[k - w] > um) { etq[k - w] = id; pila[sp++] = k - w; }
+        if (k < n - w && !etq[k + w] && g[k + w] > um) { etq[k + w] = id; pila[sp++] = k + w; }
+      }
+      if (area > mejorArea) { mejorArea = area; mejorId = id; }
+    }
+    if (mejorArea < n * 0.03 || mejorArea > n * 0.85) return null; // nada claro, o todo es fondo blanco
+    var sx = 0, sy = 0, xx = 0, yy = 0, xy = 0, yv, xv;
+    for (i = 0; i < n; i++) if (etq[i] === mejorId) { xv = i % w; yv = (i / w) | 0; sx += xv; sy += yv; }
+    var mx = sx / mejorArea, my = sy / mejorArea;
+    for (i = 0; i < n; i++) if (etq[i] === mejorId) { xv = i % w - mx; yv = ((i / w) | 0) - my; xx += xv * xv; yy += yv * yv; xy += xv * yv; }
+    var ang = 0.5 * Math.atan2(2 * xy, xx - yy);
+    if (Math.abs(ang) > Math.PI / 4) return null; // etiqueta de canto: mejor la foto completa
+    var co = Math.cos(ang), se = Math.sin(ang), us = [], vs = [];
+    for (i = 0; i < n; i++) if (etq[i] === mejorId) { xv = i % w - mx; yv = ((i / w) | 0) - my; us.push(xv * co + yv * se); vs.push(-xv * se + yv * co); }
+    us.sort(function (a, b) { return a - b; }); vs.sort(function (a, b) { return a - b; });
+    var q = function (a, r) { return a[Math.min(a.length - 1, Math.max(0, Math.round(r * (a.length - 1))))]; };
+    var u0 = q(us, 0.01), u1 = q(us, 0.99), v0 = q(vs, 0.01), v1 = q(vs, 0.99);
+    if (u1 - u0 < (v1 - v0) * 1.3) return null; // la etiqueta es apaisada; si no, no es ella
+    return { cx: mx / f, cy: my / f, ang: ang, u0: u0 / f, u1: u1 / f, v0: v0 / f, v1: v1 / f };
+  }
+
+  function recorteEtiqueta(c, e) {
+    var mu = (e.u1 - e.u0) * 0.04, mv = (e.v1 - e.v0) * 0.06;
+    var u0 = e.u0 - mu, u1 = e.u1 + mu, v0 = e.v0 - mv, v1 = e.v1 + mv;
+    var esc = Math.min(4, Math.max(1, 560 / (v1 - v0))); // ~5 renglones → letra de ~40 px
+    var W = Math.round((u1 - u0) * esc), H = Math.round((v1 - v0) * esc);
+    if (W * H > 16e6) { var r = Math.sqrt(16e6 / (W * H)); esc *= r; W = Math.round(W * r); H = Math.round(H * r); }
+    var o = document.createElement('canvas'); o.width = W; o.height = H;
+    var x = o.getContext('2d', { willReadFrequently: true });
+    x.fillStyle = '#ffffff'; x.fillRect(0, 0, W, H);
+    x.imageSmoothingQuality = 'high';
+    x.translate(-u0 * esc, -v0 * esc); x.scale(esc, esc); x.rotate(-e.ang); x.translate(-e.cx, -e.cy);
+    x.drawImage(c, 0, 0);
+    return realzar(o);
+  }
+
   function escalar(c, ancho) {
     var f = ancho / c.width;
     if (f <= 1.05) return realzar(copiar(c));
@@ -292,6 +358,29 @@
     login: 'login', url: 'login'
   };
 
+  // Tolerante a errores del OCR en la propia etiqueta ("Passwordg", "Passward", "Usemame"): hasta 2 cambios
+  function distancia(a, b) {
+    var d = [], i, j;
+    for (i = 0; i <= a.length; i++) d[i] = [i];
+    for (j = 0; j <= b.length; j++) d[0][j] = j;
+    for (i = 1; i <= a.length; i++) for (j = 1; j <= b.length; j++) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    return d[a.length][b.length];
+  }
+  function etiqueta(t) {
+    if (!t) return null;
+    if (ETIQUETAS[t]) return ETIQUETAS[t];
+    if (t.length < 4) return null;
+    var mejor = null, dm = 3;
+    Object.keys(ETIQUETAS).forEach(function (k) {
+      if (k.length < 5) return; // las cortas (user, pass, red…) solo exactas
+      var dd = distancia(t, k);
+      if (dd < dm && dd <= Math.floor(k.length / 4)) { dm = dd; mejor = ETIQUETAS[k]; }
+    });
+    return mejor;
+  }
+
   function simbolosDe(palabras) {
     var out = [];
     palabras.forEach(function (w) {
@@ -310,7 +399,8 @@
       var k, tipo = null;
       for (k = 0; k < Math.min(3, palabras.length); k++) {
         var etiquetaTxt = String(palabras[k].text).split(/[:;]/)[0].toLowerCase().normalize('NFD').replace(/[^a-z]/g, '');
-        if (ETIQUETAS[etiquetaTxt]) { tipo = ETIQUETAS[etiquetaTxt]; break; }
+        tipo = etiqueta(etiquetaTxt);
+        if (tipo) break;
       }
       if (!tipo) return;
       palabras = palabras.slice(k);
@@ -319,21 +409,120 @@
       var corte = -1, i;
       for (i = 0; i < sims.length; i++) if (sims[i] && (sims[i].c === ':' || sims[i].c === ';')) { corte = i; break; }
       if (corte < 0) corte = sims.indexOf(null);
-      var valor = [], palabra = 0, confPalabra = 100;
-      for (i = corte + 1; i < sims.length; i++) {
-        if (sims[i] === null) { palabra++; if (valor.length) break; continue; } // un valor = una "palabra" (las claves no llevan espacios)
-        valor.push(sims[i]);
-      }
+      // El valor es TODO el resto de la línea: el OCR a veces parte una clave en dos "palabras"
+      var valor = [];
+      for (i = corte + 1; i < sims.length; i++) if (sims[i]) valor.push(sims[i]);
       if (!valor.length) return;
-      var pv = palabras[Math.min(palabras.length - 1, Math.max(0, palabra))];
-      if (pv && typeof pv.confidence === 'number') confPalabra = Math.round(pv.confidence);
-      res.push({ tipo: tipo, chars: valor, conf: confPalabra, texto: valor.map(function (s) { return s.c; }).join('') });
+      var confs = palabras.slice(1).map(function (w) { return w.confidence; }).filter(function (c) { return typeof c === 'number'; });
+      var confPalabra = confs.length ? Math.round(Math.min.apply(null, confs)) : 0;
+      // Geometría para la 2.ª pasada: desde el final de la etiqueta hasta el final de la línea
+      var lb = l.bbox || {}, eb = (palabras[0] && palabras[0].bbox) || lb, bl = l.baseline || {};
+      var geo = (lb.x1 > lb.x0 && lb.y1 > lb.y0) ? {
+        x0: lb.x0, xv: eb.x1, x1: lb.x1, y0: lb.y0, y1: lb.y1,
+        ang: (bl.x1 > bl.x0) ? Math.atan2(bl.y1 - bl.y0, bl.x1 - bl.x0) : 0
+      } : null;
+      res.push({ tipo: tipo, chars: valor, conf: confPalabra, geo: geo, texto: valor.map(function (s) { return s.c; }).join('') });
     });
     return res;
   }
 
-  function reconocer(lienzo) {
-    return obtenerWorker().then(function (w) { return w.recognize(lienzo); }).then(function (r) { return campos(r.data); });
+  var PSM_AUTO = '3', PSM_LINEA = '7';
+  // Caracteres posibles en una clave de etiqueta: sin espacios ni signos que el OCR confunde con manchas (. , ; : ' " ` | ? /)
+  var PERMITIDOS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-%&$#@!*+=_';
+  var PERMITIDOS_LINEA = PERMITIDOS + ':'; // ":" solo para separar la etiqueta del valor
+
+  function reconocer(lienzo, preferido) {
+    var w;
+    return obtenerWorker().then(function (x) { w = x; return w.setParameters({ tessedit_pageseg_mode: PSM_AUTO, tessedit_char_whitelist: '' }); })
+      .then(function () { return w.recognize(lienzo); })
+      .then(function (r) {
+        var lista = campos(r.data);
+        var claves = lista.filter(function (f) { return f.tipo === 'clave' && f.geo; });
+        // 2.ª pasada solo sobre cada línea "Password", una detrás de otra (el lector es uno)
+        return claves.reduce(function (cadena, f) {
+          return cadena.then(function () { return refinar(w, lienzo, f, preferido); });
+        }, Promise.resolve()).then(function () { return lista; });
+      });
+  }
+
+  // Recorte enderezado de una línea, con margen, escalado para letra de ~alto px y en grises realzados
+  function recorteLinea(lienzo, g, alto, binario) {
+    var h = g.y1 - g.y0, pad = h * 0.22; // etiquetas con renglones muy juntos: no meter trozos de la línea vecina
+    // Línea completa ("Password: valor"): la etiqueta da al OCR la referencia de tamaño de minúsculas/mayúsculas
+    var x0 = Math.max(0, g.x0 - h * 0.3), x1 = Math.min(lienzo.width, g.x1 + h * 0.6);
+    var y0 = g.y0 - pad, y1 = g.y1 + pad;
+    var esc = alto / h;
+    var W = Math.max(1, Math.round((x1 - x0) * esc)), H = Math.max(1, Math.round((y1 - y0) * esc));
+    var o = document.createElement('canvas');
+    o.width = W + 40; o.height = H;
+    var x = o.getContext('2d', { willReadFrequently: true });
+    x.fillStyle = '#ffffff'; x.fillRect(0, 0, o.width, o.height);
+    x.imageSmoothingQuality = 'high';
+    var cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    x.translate(o.width / 2, H / 2); x.scale(esc, esc); x.rotate(-g.ang); x.translate(-cx, -cy);
+    x.drawImage(lienzo, 0, 0);
+    realzar(o);
+    if (binario) umbral(o);
+    return o;
+  }
+
+  // Binarización de Otsu (para variar la entrada del OCR en la votación)
+  function umbral(o) {
+    var x = o.getContext('2d', { willReadFrequently: true }), img = x.getImageData(0, 0, o.width, o.height), p = img.data;
+    var hist = new Array(256).fill(0), n = p.length / 4, i, t, suma = 0, sB = 0, wB = 0, mejor = 0, umbr = 128;
+    for (i = 0; i < p.length; i += 4) hist[p[i]]++;
+    for (t = 0; t < 256; t++) suma += t * hist[t];
+    for (t = 0; t < 256; t++) {
+      wB += hist[t]; if (!wB) continue;
+      var wF = n - wB; if (!wF) break;
+      sB += t * hist[t];
+      var mB = sB / wB, mF = (suma - sB) / wF, v = wB * wF * (mB - mF) * (mB - mF);
+      if (v > mejor) { mejor = v; umbr = t; }
+    }
+    for (i = 0; i < p.length; i += 4) p[i] = p[i + 1] = p[i + 2] = p[i] > umbr ? 255 : 0;
+    x.putImageData(img, 0, 0);
+  }
+
+  var VARIANTES = [{ alto: 56, bin: false }, { alto: 72, bin: false }, { alto: 44, bin: false }, { alto: 56, bin: true }, { alto: 72, bin: true }];
+
+  // Votación por posición entre varias lecturas de la misma línea: la longitud más repetida gana
+  // y cada carácter lleva el % de lecturas que coinciden (la confianza honesta).
+  function votar(lecturas, preferido) {
+    var porLargo = {};
+    lecturas.forEach(function (t) { if (t) (porLargo[t.length] = porLargo[t.length] || []).push(t); });
+    var largos = Object.keys(porLargo).sort(function (a, b) {
+      return porLargo[b].length - porLargo[a].length || (+b === preferido) - (+a === preferido) || b - a;
+    });
+    if (!largos.length) return null;
+    var grupo = porLargo[largos[0]], L = +largos[0], chars = [];
+    for (var i = 0; i < L; i++) {
+      var cuenta = {};
+      grupo.forEach(function (t) { cuenta[t[i]] = (cuenta[t[i]] || 0) + 1; });
+      var c = Object.keys(cuenta).sort(function (a, b) { return cuenta[b] - cuenta[a]; })[0];
+      chars.push({ c: c, conf: Math.round(cuenta[c] * 100 / lecturas.length) });
+    }
+    return { texto: chars.map(function (x) { return x.c; }).join(''), chars: chars, votos: grupo.length, total: lecturas.length };
+  }
+
+  function refinar(w, lienzo, f, preferido) {
+    var lecturas = [];
+    return w.setParameters({ tessedit_pageseg_mode: PSM_LINEA, tessedit_char_whitelist: PERMITIDOS_LINEA }).then(function () {
+      return VARIANTES.reduce(function (cadena, v) {
+        return cadena.then(function () {
+          return w.recognize(recorteLinea(lienzo, f.geo, v.alto, v.bin)).then(function (r) {
+            var t = String(r.data.text || '').replace(/\s+/g, '');
+            var dos = t.indexOf(':');
+            t = dos >= 0 ? t.slice(dos + 1) : t.replace(/^p[a-z]{0,3}s{1,2}w?[a-z]{0,4}/i, ''); // sin ":" leído, quitar "Password"
+            lecturas.push(t.replace(/:/g, ''));
+          });
+        });
+      }, Promise.resolve());
+    }).then(function () {
+      var v = votar(lecturas, preferido || LARGO_HABITUAL);
+      if (!v) return;
+      f.texto = v.texto; f.chars = v.chars; f.votos = v.votos; f.total = v.total; f.lecturas = lecturas;
+      f.conf = Math.round(v.chars.reduce(function (a, x) { return a + x.conf; }, 0) / Math.max(1, v.chars.length));
+    }).then(function () { return w.setParameters({ tessedit_pageseg_mode: PSM_AUTO, tessedit_char_whitelist: '' }); });
   }
 
   // ---------- Resultado ----------
@@ -454,6 +643,18 @@
     return fila;
   }
 
+  // Explicación honesta de la lectura: cuántas de las lecturas coinciden y qué revisar
+  function detalle(f, r) {
+    var dudosos = f.chars.filter(function (s) { return s.conf < CONF_MIN; }).length;
+    var d = f.total ? (f.votos === f.total ? 'Las ' + f.total + ' lecturas coinciden. ' : f.votos + ' de ' + f.total + ' lecturas coinciden. ') : '';
+    d += dudosos ? dudosos + ' carácter(es) en ámbar: las lecturas no coinciden ahí, compáralos con la foto.' : 'Revisa los subrayados contra la foto (x/X, q/Q, 0/O, 6/b, -).';
+    var esperado = (r.qr && r.qr.clave && r.qr.clave.length) || LARGO_HABITUAL;
+    if (f.texto.length !== esperado) d += ' Ojo: estas etiquetas suelen traer claves de ' + esperado + ' caracteres y aquí hay ' + f.texto.length + '.';
+    if (f === r.admin && r.ocrWifiCoincide === false) d += ' La lectura de la clave WiFi no coincidió con el QR: revisa esta con más cuidado.';
+    if (f === r.admin && r.ocrWifiCoincide === true) d += ' La lectura de la clave WiFi coincidió con el QR ✓.';
+    return d;
+  }
+
   function mostrar(r, lienzo) {
     var vista = $('escVista');
     var cx = vista.getContext('2d');
@@ -467,19 +668,15 @@
 
     if (r.admin) {
       hay = true;
-      var dudosos = r.admin.chars.filter(function (s) { return s.conf < CONF_MIN; }).length;
-      var det = 'Confianza de la lectura: ' + r.admin.conf + ' %. ';
-      det += dudosos ? dudosos + ' carácter(es) dudoso(s) en ámbar: compáralos con la foto.' : 'Revisa los subrayados contra la foto (mayúsculas, 0/O, 7/, guiones).';
-      if (r.ocrWifiCoincide === false) det += ' Ojo: la lectura de la clave WiFi no coincidió con el QR; revisa esta con más cuidado.';
-      if (r.ocrWifiCoincide === true) det += ' La lectura de la clave WiFi coincidió con el QR ✓.';
-      cont.appendChild(filaResultado('Clave de administración' + (r.usuario ? ' (usuario ' + r.usuario + ')' : ''), 'Leída del texto', r.admin.texto, r.admin.chars, false, det));
+      cont.appendChild(filaResultado('Clave de administración' + (r.usuario ? ' (usuario ' + r.usuario + ')' : ''), 'Leída del texto', r.admin.texto, r.admin.chars, false, detalle(r.admin, r)));
+
     }
     if (r.qr && r.qr.clave) {
       hay = true;
       cont.appendChild(filaResultado('Clave WiFi' + (r.qr.ssid ? ' · ' + r.qr.ssid : ''), 'Exacta (QR)', r.qr.clave, null, true, ''));
     } else if (r.wifi) {
       hay = true;
-      cont.appendChild(filaResultado('Clave WiFi' + (r.ssid ? ' · ' + r.ssid : ''), 'Leída del texto', r.wifi.texto, r.wifi.chars, false, ''));
+      cont.appendChild(filaResultado('Clave WiFi' + (r.ssid ? ' · ' + r.ssid : ''), 'Leída del texto', r.wifi.texto, r.wifi.chars, false, detalle(r.wifi, r)));
     }
     if (!hay) {
       estado('No encontré contraseñas. Toma la foto más cerca, de frente y sin reflejos.', 'error');
@@ -510,16 +707,27 @@
       estado('Leyendo el texto…');
       if (q) {
         var der = recorte(lienzo, q.loc, ZONA_DER);
-        return reconocer(der).then(function (lista) {
+        return reconocer(der, (qr && qr.clave && qr.clave.length) || 0).then(function (lista) {
           if (lista.some(function (f) { return f.tipo === 'clave'; })) return { lista: lista, img: der };
           var izq = recorte(lienzo, q.loc, ZONA_IZQ);
-          return reconocer(izq).then(function (l2) { return { lista: l2, img: izq }; });
+          return reconocer(izq, (qr && qr.clave && qr.clave.length) || 0).then(function (l2) { return { lista: l2, img: izq }; });
         });
       }
+      // Sin QR: 1.º la foto completa (medido: mejor cuando el OCR encuentra los renglones);
+      // si no encuentra ninguna clave, se localiza la etiqueta (zona blanca) y se lee enderezada.
+      var hayClave = function (l) { return l.some(function (f) { return f.tipo === 'clave'; }); };
       var todo = escalar(lienzo, 2400);
-      return reconocer(todo).then(function (lista) { return { lista: lista, img: todo }; });
+      return reconocer(todo).then(function (lista) {
+        if (hayClave(lista)) return { lista: lista, img: todo };
+        var e = buscarEtiqueta(lienzo);
+        if (!e) return { lista: lista, img: todo };
+        estado('Buscando la etiqueta en la foto…');
+        var etiquetaImg = recorteEtiqueta(lienzo, e);
+        return reconocer(etiquetaImg).then(function (l2) { return hayClave(l2) ? { lista: l2, img: etiquetaImg } : { lista: lista, img: todo }; });
+      });
     }).then(function (x) {
-      mostrar(interpretar(x.lista, qr), x.img);
+      ultimo = interpretar(x.lista, qr);
+      mostrar(ultimo, x.img);
     }).catch(function (e) {
       estado(e && e.message ? e.message : 'No se pudo procesar la foto.', 'error');
     }).then(function () {
@@ -570,7 +778,7 @@
     });
   }
 
-  window.PortapapelesEscaner = { procesar: procesar, _leerWifi: leerWifi, _campos: campos, _interpretar: interpretar };
+  window.PortapapelesEscaner = { get _ultimo() { return ultimo; }, procesar: procesar, _leerWifi: leerWifi, _campos: campos, _interpretar: interpretar };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', iniciar, { once: true });
   else iniciar();
 })();
