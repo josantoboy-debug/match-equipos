@@ -246,6 +246,70 @@
     return realzar(o);
   }
 
+  // Sin QR: la etiqueta es la zona blanca conectada más grande. Su eje principal (momentos de 2.º orden)
+  // da el ángulo del texto y su extensión el recorte. Devuelve null si no hay una zona clara.
+  function buscarEtiqueta(c) {
+    var f = Math.min(1, 480 / Math.max(c.width, c.height));
+    var w = Math.max(1, Math.round(c.width * f)), h = Math.max(1, Math.round(c.height * f));
+    var t = document.createElement('canvas'); t.width = w; t.height = h;
+    var x = t.getContext('2d', { willReadFrequently: true });
+    x.drawImage(c, 0, 0, w, h);
+    var p = x.getImageData(0, 0, w, h).data, n = w * h, g = new Uint8Array(n), hist = new Array(256).fill(0), i;
+    for (i = 0; i < n; i++) { g[i] = (p[i * 4] * 299 + p[i * 4 + 1] * 587 + p[i * 4 + 2] * 114) / 1000 | 0; hist[g[i]]++; }
+    // Otsu, y exigir que sea claro de verdad (la etiqueta es blanca)
+    var suma = 0, sB = 0, wB = 0, mejor = 0, um = 128, tt;
+    for (tt = 0; tt < 256; tt++) suma += tt * hist[tt];
+    for (tt = 0; tt < 256; tt++) {
+      wB += hist[tt]; if (!wB) continue; var wF = n - wB; if (!wF) break;
+      sB += tt * hist[tt]; var d = sB / wB - (suma - sB) / wF, v = wB * wF * d * d;
+      if (v > mejor) { mejor = v; um = tt; }
+    }
+    um = Math.max(um, 120);
+    // Componentes conexas (4-vecinos) de los píxeles claros; el texto negro queda dentro como huecos
+    var etq = new Int32Array(n), pila = new Int32Array(n), mejorId = 0, mejorArea = 0, id = 0;
+    for (i = 0; i < n; i++) {
+      if (etq[i] || g[i] <= um) continue;
+      id++; var area = 0, sp = 0; pila[sp++] = i; etq[i] = id;
+      while (sp) {
+        var k = pila[--sp], kx = k % w; area++;
+        if (kx > 0 && !etq[k - 1] && g[k - 1] > um) { etq[k - 1] = id; pila[sp++] = k - 1; }
+        if (kx < w - 1 && !etq[k + 1] && g[k + 1] > um) { etq[k + 1] = id; pila[sp++] = k + 1; }
+        if (k >= w && !etq[k - w] && g[k - w] > um) { etq[k - w] = id; pila[sp++] = k - w; }
+        if (k < n - w && !etq[k + w] && g[k + w] > um) { etq[k + w] = id; pila[sp++] = k + w; }
+      }
+      if (area > mejorArea) { mejorArea = area; mejorId = id; }
+    }
+    if (mejorArea < n * 0.03 || mejorArea > n * 0.85) return null; // nada claro, o todo es fondo blanco
+    var sx = 0, sy = 0, xx = 0, yy = 0, xy = 0, yv, xv;
+    for (i = 0; i < n; i++) if (etq[i] === mejorId) { xv = i % w; yv = (i / w) | 0; sx += xv; sy += yv; }
+    var mx = sx / mejorArea, my = sy / mejorArea;
+    for (i = 0; i < n; i++) if (etq[i] === mejorId) { xv = i % w - mx; yv = ((i / w) | 0) - my; xx += xv * xv; yy += yv * yv; xy += xv * yv; }
+    var ang = 0.5 * Math.atan2(2 * xy, xx - yy);
+    if (Math.abs(ang) > Math.PI / 4) return null; // etiqueta de canto: mejor la foto completa
+    var co = Math.cos(ang), se = Math.sin(ang), us = [], vs = [];
+    for (i = 0; i < n; i++) if (etq[i] === mejorId) { xv = i % w - mx; yv = ((i / w) | 0) - my; us.push(xv * co + yv * se); vs.push(-xv * se + yv * co); }
+    us.sort(function (a, b) { return a - b; }); vs.sort(function (a, b) { return a - b; });
+    var q = function (a, r) { return a[Math.min(a.length - 1, Math.max(0, Math.round(r * (a.length - 1))))]; };
+    var u0 = q(us, 0.01), u1 = q(us, 0.99), v0 = q(vs, 0.01), v1 = q(vs, 0.99);
+    if (u1 - u0 < (v1 - v0) * 1.3) return null; // la etiqueta es apaisada; si no, no es ella
+    return { cx: mx / f, cy: my / f, ang: ang, u0: u0 / f, u1: u1 / f, v0: v0 / f, v1: v1 / f };
+  }
+
+  function recorteEtiqueta(c, e) {
+    var mu = (e.u1 - e.u0) * 0.04, mv = (e.v1 - e.v0) * 0.06;
+    var u0 = e.u0 - mu, u1 = e.u1 + mu, v0 = e.v0 - mv, v1 = e.v1 + mv;
+    var esc = Math.min(4, Math.max(1, 560 / (v1 - v0))); // ~5 renglones → letra de ~40 px
+    var W = Math.round((u1 - u0) * esc), H = Math.round((v1 - v0) * esc);
+    if (W * H > 16e6) { var r = Math.sqrt(16e6 / (W * H)); esc *= r; W = Math.round(W * r); H = Math.round(H * r); }
+    var o = document.createElement('canvas'); o.width = W; o.height = H;
+    var x = o.getContext('2d', { willReadFrequently: true });
+    x.fillStyle = '#ffffff'; x.fillRect(0, 0, W, H);
+    x.imageSmoothingQuality = 'high';
+    x.translate(-u0 * esc, -v0 * esc); x.scale(esc, esc); x.rotate(-e.ang); x.translate(-e.cx, -e.cy);
+    x.drawImage(c, 0, 0);
+    return realzar(o);
+  }
+
   function escalar(c, ancho) {
     var f = ancho / c.width;
     if (f <= 1.05) return realzar(copiar(c));
@@ -649,8 +713,18 @@
           return reconocer(izq, (qr && qr.clave && qr.clave.length) || 0).then(function (l2) { return { lista: l2, img: izq }; });
         });
       }
+      // Sin QR: 1.º la foto completa (medido: mejor cuando el OCR encuentra los renglones);
+      // si no encuentra ninguna clave, se localiza la etiqueta (zona blanca) y se lee enderezada.
+      var hayClave = function (l) { return l.some(function (f) { return f.tipo === 'clave'; }); };
       var todo = escalar(lienzo, 2400);
-      return reconocer(todo).then(function (lista) { return { lista: lista, img: todo }; });
+      return reconocer(todo).then(function (lista) {
+        if (hayClave(lista)) return { lista: lista, img: todo };
+        var e = buscarEtiqueta(lienzo);
+        if (!e) return { lista: lista, img: todo };
+        estado('Buscando la etiqueta en la foto…');
+        var etiquetaImg = recorteEtiqueta(lienzo, e);
+        return reconocer(etiquetaImg).then(function (l2) { return hayClave(l2) ? { lista: l2, img: etiquetaImg } : { lista: lista, img: todo }; });
+      });
     }).then(function (x) {
       ultimo = interpretar(x.lista, qr);
       mostrar(ultimo, x.img);
