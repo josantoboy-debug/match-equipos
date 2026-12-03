@@ -12,7 +12,7 @@ TIEMPOS_POR_DEFECTO = {
     "enlace_estable_s": 3,     # segundos seguidos con la web del módem respondiendo antes de empezar
     "espera_web_s": 20,        # margen tras volver del reinicio para que la GUI termine de cargar
     "subida_max_s": 300,       # máximo para que aparezca "Espere mientras se reinicia"
-    "caida_max_s": 300,        # máximo entre la subida y la caída del módem (empieza a grabar)
+    "caida_max_s": 600,        # máximo entre la subida y la caída del módem (empieza a grabar)
     "reinicio_max_s": 900,     # máximo con el módem caído antes de marcarlo "sin verificar"
     "desconexion_s": 6,        # segundos sin respuesta en estado final = cable retirado
 }
