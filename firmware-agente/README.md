@@ -17,6 +17,16 @@ flowchart LR
 Todos los módems tienen la misma IP. Cada adaptador USB-LAN lleva una IP fija distinta y cada
 navegador oculto sale por su adaptador, así cada uno habla solo con su módem.
 
+## Programa .exe (opcional)
+
+Para usar el agente en otra PC sin instalar Python:
+
+1. En la PC donde ya corre (con `instalar.bat` hecho), doble clic en **`compilar.bat`**.
+2. Sale la carpeta `dist\AgenteFirmware\` con `AgenteFirmware.exe`, `config.json` (copia del tuyo),
+   `configurar-adaptadores.ps1` y este README.
+3. Copia la carpeta entera a la otra PC (no solo el .exe) y abre `AgenteFirmware.exe`.
+   `config.json` y `registros\` quedan junto al .exe. Usa Edge del sistema, no necesita más.
+
 ## Instalación (una vez, Windows 11)
 
 1. Descarga esta carpeta `firmware-agente` en la PC (por ejemplo `C:\firmware-agente`).

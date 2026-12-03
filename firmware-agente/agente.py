@@ -19,7 +19,8 @@ from fw import config as configuracion
 from fw.orquestador import Orquestador
 from fw.portapapeles import ErrorPortapapeles
 
-RAIZ = Path(__file__).resolve().parent
+RAIZ = configuracion.RAIZ                                        # config.json y registros/
+DATOS = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))   # web/ (dentro del .exe si está compilado)
 
 
 def crear_app(orq: Orquestador) -> web.Application:
@@ -36,7 +37,7 @@ def crear_app(orq: Orquestador) -> web.Application:
     app = web.Application(middlewares=[solo_panel], client_max_size=64 * 1024)
 
     async def inicio(_):
-        return web.FileResponse(RAIZ / "web" / "index.html", headers={"Cache-Control": "no-store"})
+        return web.FileResponse(DATOS / "web" / "index.html", headers={"Cache-Control": "no-store"})
 
     async def estado(_):
         return web.json_response(orq.estado(), headers={"Cache-Control": "no-store"})
@@ -132,6 +133,13 @@ def main() -> None:
         asyncio.run(principal(args))
     except KeyboardInterrupt:
         pass
+    except SystemExit as e:
+        # con doble clic en el .exe la ventana se cerraría sin dejar leer el error
+        if getattr(sys, "frozen", False) and e.code not in (0, None):
+            print(e.code if isinstance(e.code, str) else f"Salida con código {e.code}")
+            input("\nPulsa Enter para cerrar...")
+            raise SystemExit(1) from None
+        raise
 
 
 if __name__ == "__main__":
