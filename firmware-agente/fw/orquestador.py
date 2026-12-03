@@ -121,8 +121,13 @@ class Orquestador:
         self.puertos: dict[str, Puerto] = {}
         self.cola: list[str] = []                    # puertos esperando clave, en orden de llegada
         self.ids_usados: set[str] = set()
-        self.pp = Portapapeles(cfg.portapapeles)
+        self.pp = Portapapeles(cfg.portapapeles, Path(cfg.carpeta_registros) / "sesion-portapapeles.json")
         self.pp_error = ""
+        self.pp_fallos = 0
+        self.pp_items: list[dict] = []               # últimas entradas leídas (para el panel)
+        self.pp_items_t = 0.0
+        self.pp_uso: dict[str, str] = {}             # id de entrada → puerto donde se usó
+        self._pp_ya = asyncio.Event()
         self.registro = Registro(Path(cfg.carpeta_registros))
         self.avisos: list[str] = []
         self._tareas: list[asyncio.Task] = []
@@ -130,6 +135,10 @@ class Orquestador:
         self._har_grabados = 0
         self._cerrando = False
         self.eventos: deque = deque(maxlen=400)
+
+    def evento_global(self, mensaje: str, nivel: str = "info") -> None:
+        self.eventos.append({"t": time.time(), "puerto": "Agente", "m": mensaje, "n": nivel})
+        log.log(logging.WARNING if nivel in ("warn", "error") else logging.INFO, "%s", mensaje)
 
     # ---------- ciclo de vida ----------
     async def iniciar(self) -> None:
@@ -150,7 +159,9 @@ class Orquestador:
             await self._pw.stop()
 
     async def _vigilar_adaptadores(self) -> None:
+        vuelta, rutas = 0, []
         while True:
+            vuelta += 1
             try:
                 for a in red.descubrir(self.cfg):
                     if a.nombre not in self.puertos:
@@ -162,30 +173,61 @@ class Orquestador:
                         self._tareas.append(asyncio.create_task(self._ciclo_puerto(p)))
                         log.info("Adaptador nuevo: %s (%s), proxy 127.0.0.1:%s", a.nombre, a.ip, p.proxy.puerto)
                 dup = [] if self.cfg.adaptadores else red.ips_duplicadas(self.cfg)
-                self.avisos = [f"Hay adaptadores con la misma IP ({', '.join(dup)}): ponles IP fija con "
-                               "configurar-adaptadores.ps1"] if dup else []
+                avisos = [f"Hay adaptadores con la misma IP ({', '.join(dup)}): ponles IP fija con "
+                          "configurar-adaptadores.ps1"] if dup else []
+                if vuelta % 6 == 1:
+                    rutas = await red.rutas_por_modem(self.cfg)
+                if rutas:
+                    avisos.append(f"Internet puede estar saliendo por un módem (puerta de enlace en {', '.join(rutas)}). "
+                                  "Portapapeles se cortará: ejecuta configurar-adaptadores.ps1 en ese adaptador")
+                self.avisos = avisos
             except Exception:
                 log.exception("Error buscando adaptadores")
             await asyncio.sleep(5)
 
     # ---------- Portapapeles ----------
     async def _sondear_portapapeles(self) -> None:
+        espera = 0.0
         while True:
-            await asyncio.sleep(float(self.cfg.portapapeles.get("intervalo_s", 3)))
+            # sin errores: cada intervalo_s; con errores: 5, 10, 20, 30 s para no saturar el servidor
+            # (el celular guarda en el mismo servidor y compite con estas consultas)
+            try:
+                await asyncio.wait_for(self._pp_ya.wait(),
+                                       max(float(self.cfg.portapapeles.get("intervalo_s", 5)), espera))
+            except asyncio.TimeoutError:
+                pass
+            forzado = self._pp_ya.is_set()
+            self._pp_ya.clear()
             if not self.pp.conectado:
                 continue
-            libres = [p for p in self.puertos.values() if p.marca is None]
-            if not self.cola and not libres:
+            # con un módem esperando clave: cada intervalo_s; si no, el historial del panel cada 20 s
+            if not self.cola and not forzado and time.time() - self.pp_items_t < 20:
                 continue
+            libres = [p for p in self.puertos.values() if p.marca is None]
             try:
                 items = await self.pp.listar()
-                self.pp_error = ""
             except ErrorPortapapeles as e:
-                self.pp_error = str(e)
+                self.pp_fallos += 1
+                espera = min(30.0, 5.0 * 2 ** (self.pp_fallos - 1))
+                log.warning("Portapapeles (fallo %d seguido): %s", self.pp_fallos, e)
+                if self.pp_fallos >= 3 or not self.pp.conectado:
+                    if not self.pp_error:
+                        self.evento_global(f"Portapapeles no responde: {e}", "warn")
+                    self.pp_error = f"{e} · reintento en {espera:.0f} s"
                 continue
+            if self.pp_fallos >= 3:
+                self.evento_global(f"Portapapeles vuelve a responder tras {self.pp_fallos} fallos")
+            self.pp_fallos, espera, self.pp_error = 0, 0.0, ""
+            self.pp_items, self.pp_items_t = items, time.time()
             for p in libres:
                 # lo escaneado ANTES de que el puerto quedara libre no es para este módem
-                p.marca = {str(it.get("id")) for it in items if not _posterior(it, p.libre_desde)}
+                # (las fechas son del reloj de Google: se corrige el desfase de la PC)
+                p.marca = {str(it.get("id")) for it in items
+                           if not _posterior(it, p.libre_desde + self.pp.desfase)}
+                viejas = [it for it in items if str(it.get("id")) in p.marca
+                          and _posterior(it, p.libre_desde + self.pp.desfase - 120)]
+                if viejas and p.adaptador.nombre in self.cola:
+                    p.evento("Hay un escaneo de antes de conectar este módem: no se usa. Escanea de nuevo", "warn")
             if not self.cola:
                 continue
             cabeza = self.puertos[self.cola[0]]
@@ -200,6 +242,7 @@ class Orquestador:
                 cabeza.clave = clave_de(elegida.get("texto", ""))
                 cabeza.clave_id = str(elegida.get("id"))
                 cabeza.clave_origen = "portapapeles"
+                self.pp_uso[cabeza.clave_id] = cabeza.adaptador.nombre
                 cabeza.evento("Clave tomada de Portapapeles (escaneo nuevo)")
 
     def marcar_libre(self, p: Puerto) -> None:
@@ -207,14 +250,23 @@ class Orquestador:
         p.libre_desde = time.time()
 
     # ---------- acciones desde la interfaz ----------
-    def clave_manual(self, nombre: str, clave: str) -> None:
+    def clave_manual(self, nombre: str, clave: str, id_entrada: str | None = None) -> None:
         p = self.puertos[nombre]
         if p.estado not in ("ESPERANDO_CLAVE", "CLAVE_INCORRECTA", "ESPERANDO_WEB"):
             raise ValueError("Ese puerto no está esperando contraseña")
         p.clave = clave.strip()
-        p.clave_origen = "manual"
-        p.clave_id = None
-        p.evento("Clave escrita a mano")
+        if id_entrada:
+            # elegida en el panel desde el historial de Portapapeles
+            self.ids_usados.add(id_entrada)
+            self.pp_uso[id_entrada] = nombre
+            p.clave_origen, p.clave_id = "portapapeles (panel)", id_entrada
+            p.evento("Clave elegida del historial de Portapapeles")
+        else:
+            p.clave_origen, p.clave_id = "manual", None
+            p.evento("Clave escrita a mano")
+
+    def actualizar_portapapeles(self) -> None:
+        self._pp_ya.set()
 
     def pedir_reintento(self, nombre: str) -> None:
         self.puertos[nombre].reintentar = True
@@ -498,6 +550,16 @@ class Orquestador:
         p.poner("SIN_ENLACE")
 
     # ---------- estado para la interfaz ----------
+    def _item_ui(self, it: dict) -> dict:
+        iid = str(it.get("id"))
+        try:
+            f = datetime.fromisoformat(str(it.get("fecha", "")).replace("Z", "+00:00"))
+            h = f.astimezone().strftime("%H:%M:%S")
+        except ValueError:
+            h = ""
+        usado = self.pp_uso.get(iid) or ("descartada" if iid in self.ids_usados else "")
+        return {"id": iid, "h": h, "clave": clave_de(it.get("texto", "")), "usado": usado}
+
     def estado(self) -> dict:
         ahora = time.time()
         lista = []
@@ -535,6 +597,8 @@ class Orquestador:
                 "conectado": self.pp.conectado,
                 "operador": (self.pp.operador or {}).get("name", ""),
                 "error": self.pp_error,
+                "leido": time.strftime("%H:%M:%S", time.localtime(self.pp_items_t)) if self.pp_items_t else "",
+                "items": [self._item_ui(it) for it in self.pp_items if clave_de(it.get("texto", ""))][:15],
             },
             "avisos": self.avisos,
             "hoy": self.registro.resumen_hoy(),

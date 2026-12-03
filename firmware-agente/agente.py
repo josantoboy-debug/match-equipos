@@ -55,7 +55,7 @@ def crear_app(orq: Orquestador) -> web.Application:
             texto = str(datos.get("clave", "")).strip()
             if not texto:
                 raise ValueError("Escribe la clave")
-            orq.clave_manual(str(datos.get("puerto")), texto)
+            orq.clave_manual(str(datos.get("puerto")), texto, str(datos["id"]) if datos.get("id") else None)
         except (KeyError, ValueError) as e:
             return web.json_response({"ok": False, "error": str(e) or "Puerto desconocido"}, status=400)
         return web.json_response({"ok": True})
@@ -78,9 +78,14 @@ def crear_app(orq: Orquestador) -> web.Application:
         datos = await request.json()
         try:
             op = await orq.pp.entrar(str(datos.get("operador", "")), str(datos.get("pin", "")))
+            orq.actualizar_portapapeles()
         except ErrorPortapapeles as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
         return web.json_response({"ok": True, "operador": op})
+
+    async def pp_actualizar(_):
+        orq.actualizar_portapapeles()
+        return web.json_response({"ok": True})
 
     async def salir(_):
         orq.pp.salir()
@@ -94,6 +99,7 @@ def crear_app(orq: Orquestador) -> web.Application:
     app.router.add_get("/api/operadores", operadores)
     app.router.add_post("/api/portapapeles/entrar", entrar)
     app.router.add_post("/api/portapapeles/salir", salir)
+    app.router.add_post("/api/portapapeles/actualizar", pp_actualizar)
     return app
 
 

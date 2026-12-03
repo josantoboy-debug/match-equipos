@@ -76,6 +76,15 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
 .modal figure{margin:0;max-width:1200px;width:100%}
 .modal img{width:100%;border-radius:12px;border:1px solid var(--line2);background:#fff}
 .modal figcaption{color:var(--muted);font-size:.85rem;margin-top:6px;display:flex;justify-content:space-between;gap:8px}
+.registro.ppl{margin:0 0 14px}
+.claves{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;max-height:300px;overflow:auto}
+.claves li{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--campo)}
+.claves li.nueva{border-color:var(--accent)}
+.claves .h{font:12px var(--mono);color:var(--muted);flex:none}
+.claves .k{font:15px var(--mono);flex:1;min-width:10ch;overflow-wrap:anywhere}
+.claves .acc{display:flex;flex-wrap:wrap;gap:6px}
+.claves .btn{padding:6px 10px;font-size:.85rem}
+.claves .usada{font-size:.8rem;color:var(--ok)}.claves .descartada{font-size:.8rem;color:var(--muted)}
 @media (max-width:600px){header,main{padding:12px 16px}.grid{grid-template-columns:1fr}}
 </style>
 </head>
@@ -98,6 +107,13 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
   <p class="err" id="ppErr"></p>
   <div id="avisos"></div>
   <div class="turno" id="turno" role="status" aria-live="polite"><span class="icono">📷</span><span id="turnoTxt"></span></div>
+  <section class="registro ppl" id="ppLista" hidden aria-label="Portapapeles">
+    <div class="registro-cab">
+      <h2>📋 Portapapeles</h2>
+      <div class="pp"><span class="estado" id="ppLeido"></span><button class="btn" id="ppAct">Actualizar</button></div>
+    </div>
+    <ul class="claves" id="claves"></ul>
+  </section>
   <div class="resumen">
     <span class="chip"><b id="nOk">0</b>actualizados hoy</span>
     <span class="chip"><b id="nYa">0</b>ya estaban al día</span>
@@ -304,8 +320,58 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
     if (navigator.clipboard) navigator.clipboard.writeText(txt).then(hecho, function () { alertar('No se pudo copiar'); });
   });
 
+  var firmaClaves = '';
+  var ESPERAN = { ESPERANDO_CLAVE: 1, CLAVE_INCORRECTA: 1 };
+  function copiarTexto(txt, b) {
+    var hecho = function () { var t = b.textContent; b.textContent = '✓'; setTimeout(function () { b.textContent = t; }, 1200); };
+    if (navigator.clipboard) navigator.clipboard.writeText(txt).then(hecho, function () { alertar('No se pudo copiar'); });
+  }
+  function pintarClaves(s) {
+    var pp = s.portapapeles;
+    $('ppLista').hidden = !pp.conectado;
+    if (!pp.conectado) return;
+    $('ppLeido').textContent = pp.leido ? 'Leído ' + pp.leido : 'Leyendo…';
+    var libres = s.puertos.filter(function (p) { return ESPERAN[p.estado]; })
+      .sort(function (a, b) { return (b.turno ? 1 : 0) - (a.turno ? 1 : 0); });
+    var firma = JSON.stringify([pp.items, libres.map(function (p) { return [p.nombre, p.turno]; })]);
+    if (firma === firmaClaves) return;
+    firmaClaves = firma;
+    var ul = $('claves');
+    ul.textContent = '';
+    if (!pp.items.length) { ul.appendChild(el('li', '', 'Sin claves escaneadas todavía.')); return; }
+    pp.items.forEach(function (it, i) {
+      var li = el('li', i === 0 && !it.usado ? 'nueva' : '');
+      li.appendChild(el('span', 'h', it.h));
+      li.appendChild(el('span', 'k', it.clave));
+      var acc = el('div', 'acc');
+      if (it.usado && it.usado !== 'descartada') acc.appendChild(el('span', 'usada', '✓ usada en ' + it.usado));
+      else if (it.usado) acc.appendChild(el('span', 'descartada', 'descartada'));
+      if (!it.usado) libres.forEach(function (p) {
+        var b = el('button', 'btn' + (p.turno ? ' pri' : ''), 'Usar en ' + p.nombre);
+        b.addEventListener('click', function () {
+          b.disabled = true;
+          post('/api/clave', { puerto: p.nombre, clave: it.clave, id: it.id }).then(function (r) {
+            if (!r.ok) alertar(r.error || 'No se pudo usar la clave');
+            firmaClaves = ''; refrescar();
+          });
+        });
+        acc.appendChild(b);
+      });
+      var c = el('button', 'btn', 'Copiar');
+      c.addEventListener('click', function () { copiarTexto(it.clave, c); });
+      acc.appendChild(c);
+      li.appendChild(acc);
+      ul.appendChild(li);
+    });
+  }
+  $('ppAct').addEventListener('click', function () {
+    $('ppLeido').textContent = 'Leyendo…';
+    post('/api/portapapeles/actualizar').then(function () { setTimeout(refrescar, 2500); });
+  });
+
   function pintar(s) {
     ultimoEstado = s;
+    pintarClaves(s);
     $('fw').textContent = s.firmware; $('obj').textContent = s.objetivo;
     $('nOk').textContent = s.hoy.ok; $('nYa').textContent = s.hoy.ya_actualizado; $('nMal').textContent = s.hoy.fallos;
     var pp = s.portapapeles;

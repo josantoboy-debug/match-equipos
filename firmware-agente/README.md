@@ -48,6 +48,8 @@ Usa Microsoft Edge oculto (ya viene en Windows 11). No necesita descargar otro n
 2. Arriba a la derecha, conecta Portapapeles con tu operador y PIN (los de Match Equipos).
 3. Por cada módem: corriente + cable a un adaptador. Cuando el panel diga
    **"Escanea la etiqueta del módem en Ethernet N"**, escanéala en Portapapeles (celular).
+   El panel muestra el historial de Portapapeles: si una clave no entra sola, pulsa
+   **"Usar en Ethernet N"** junto a ella.
 4. Mira el color de la tarjeta:
 
 | Color | Significa | Qué haces |
@@ -60,7 +62,8 @@ Usa Microsoft Edge oculto (ya viene en Windows 11). No necesita descargar otro n
 
 ## Reglas de seguridad de la clave
 
-- Solo vale una entrada de Portapapeles **creada después** de que ese puerto quedó libre.
+- Solo vale una entrada de Portapapeles **creada después** de que ese puerto quedó libre
+  (se compara con el reloj de Google, no con el de la PC). "Usar en…" del historial no tiene esa limitación.
 - Solo el puerto en turno toma la siguiente entrada: una clave nunca va a otro módem.
 - Si el módem rechaza la clave, el agente **no reintenta**: espera un escaneo nuevo o la clave manual.
   Así el panel del módem no se bloquea por intentos fallidos.

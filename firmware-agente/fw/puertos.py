@@ -103,3 +103,26 @@ async def mac_del_modem(cfg: Config, ip_origen: str) -> str | None:
             if m:
                 return m.group(1).lower().replace(":", "-")
     return None
+
+
+async def rutas_por_modem(cfg: Config) -> list[str]:
+    """Puertas de enlace por defecto que apuntan a la subred de los módems (solo Windows).
+
+    Si un adaptador tomó IP por DHCP del módem, Windows puede mandar Internet por ahí:
+    el módem no tiene salida y Portapapeles se corta.
+    """
+    if sys.platform != "win32":
+        return []
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "route", "print", "-4", "0.0.0.0", stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        salida, _ = await asyncio.wait_for(proc.communicate(), 5)
+    except (OSError, asyncio.TimeoutError):
+        return []
+    malas = []
+    for linea in salida.decode("latin-1", "replace").splitlines():
+        c = linea.split()
+        if len(c) >= 4 and c[0] == "0.0.0.0" and c[1] == "0.0.0.0" and c[2].startswith(cfg.subred):
+            malas.append(c[3])
+    return sorted(set(malas))

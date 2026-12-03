@@ -27,7 +27,7 @@ PORTAPAPELES_POR_DEFECTO = {
     "supabase_url": "",
     "supabase_key": "",
     "app": "match-equipos",
-    "intervalo_s": 3,
+    "intervalo_s": 5,
 }
 
 

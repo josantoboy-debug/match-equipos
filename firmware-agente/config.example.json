@@ -24,6 +24,6 @@
     "supabase_url": "https://yvlayxmhcngdqribcmkh.supabase.co",
     "supabase_key": "sb_publishable_9XPD5yoq2N1CQCnYt3D7Fg_IGQrZbJN",
     "app": "match-equipos",
-    "intervalo_s": 3
+    "intervalo_s": 5
   }
 }

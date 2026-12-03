@@ -49,6 +49,7 @@ foreach ($a in $elegidos) {
   Remove-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -Confirm:$false -ErrorAction SilentlyContinue
   Remove-NetRoute -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 -Confirm:$false -ErrorAction SilentlyContinue
   New-NetIPAddress -InterfaceIndex $a.ifIndex -IPAddress $ip -PrefixLength 24 | Out-Null
+  Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction SilentlyContinue
   Write-Host ("{0}: {1} (sin puerta de enlace)" -f $a.Name, $ip) -ForegroundColor Green
   $oct++
 }
