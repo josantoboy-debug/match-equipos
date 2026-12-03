@@ -200,9 +200,7 @@ class Orquestador:
             self._pp_ya.clear()
             if not self.pp.conectado:
                 continue
-            # con un módem esperando clave: cada intervalo_s; si no, el historial del panel cada 20 s
-            if not self.cola and not forzado and time.time() - self.pp_items_t < 20:
-                continue
+            # siempre cada intervalo_s (5 s): el historial del panel se mantiene al día solo
             libres = [p for p in self.puertos.values() if p.marca is None]
             try:
                 items = await self.pp.listar()
@@ -598,6 +596,7 @@ class Orquestador:
                 "operador": (self.pp.operador or {}).get("name", ""),
                 "error": self.pp_error,
                 "leido": time.strftime("%H:%M:%S", time.localtime(self.pp_items_t)) if self.pp_items_t else "",
+                "leido_hace": round(time.time() - self.pp_items_t) if self.pp_items_t else None,
                 "items": [self._item_ui(it) for it in self.pp_items if clave_de(it.get("texto", ""))][:15],
             },
             "avisos": self.avisos,

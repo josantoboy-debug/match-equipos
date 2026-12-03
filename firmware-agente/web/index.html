@@ -39,7 +39,7 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
 .turno.on{display:flex}
 .turno .icono{font-size:1.8rem}
 .aviso{padding:10px 14px;border-radius:12px;margin-bottom:12px;background:var(--warn-bg);border:1px solid var(--warn);color:var(--warn)}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px}
 .puerto{background:var(--card);border:2px solid var(--line);border-radius:16px;padding:14px;display:flex;flex-direction:column;gap:10px;min-height:250px}
 .puerto h2{margin:0;font-size:1.05rem;display:flex;justify-content:space-between;gap:8px}
 .puerto h2 small{font-weight:400;color:var(--muted);font-family:var(--mono);font-size:.8rem}
@@ -343,7 +343,9 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
     var pp = s.portapapeles;
     $('ppLista').hidden = !pp.conectado;
     if (!pp.conectado) return;
-    $('ppLeido').textContent = pp.leido ? 'Leído ' + pp.leido : 'Leyendo…';
+    var vivo = pp.leido_hace !== null && pp.leido_hace < 20;
+    $('ppLeido').textContent = pp.leido ? (vivo ? '● En vivo · ' : '● Sin actualizar · ') + pp.leido : 'Leyendo…';
+    $('ppLeido').style.color = pp.leido ? (vivo ? 'var(--ok)' : 'var(--warn)') : '';
     var libres = s.puertos.filter(function (p) { return ESPERAN[p.estado]; })
       .sort(function (a, b) { return (b.turno ? 1 : 0) - (a.turno ? 1 : 0); });
     var firma = JSON.stringify([pp.items, libres.map(function (p) { return [p.nombre, p.turno]; })]);

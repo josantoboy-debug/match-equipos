@@ -101,6 +101,8 @@ class SesionModem:
             estado = resp.status if resp else 0
             if req.method != "GET" or estado >= 400:
                 ruta = req.url.split("://", 1)[-1].split("/", 1)[-1]
+                if "json-req" in ruta and estado < 400:
+                    return   # el panel del 5670 hace decenas por segundo: solo ensucian el registro
                 tam = len(req.post_data_buffer or b"") if req.method != "GET" else 0
                 extra = f" · {tam / 1048576:.1f} MB" if tam > 1048576 else ""
                 self.evento(f"Red: {req.method} /{ruta[:60]} → {estado}{extra}",
@@ -110,7 +112,10 @@ class SesionModem:
 
     def _red_fallo(self, req) -> None:
         ruta = req.url.split("://", 1)[-1].split("/", 1)[-1]
-        if req.method != "GET" or "cgi" in ruta:
+        if "upload" in ruta and "ABORTED" in str(req.failure):
+            # el 5670 corta la conexión de la subida al empezar a grabar: es lo esperado
+            self.evento("Subida: el módem cerró la conexión al empezar a grabar (normal)")
+        elif req.method != "GET" or "cgi" in ruta:
             self.evento(f"Red: {req.method} /{ruta[:60]} falló ({req.failure})", "warn")
 
     async def _previsualizar(self) -> None:
