@@ -141,7 +141,7 @@ async def principal(chromium: str, carpeta_capturas: str | None) -> None:
                             b_equivocada = True
                         else:
                             clave = CLAVES[turno]
-                        marca = (turno, clave, ps[turno]["intentos"])
+                        marca = (turno, ps[turno]["intentos"])   # un escaneo por turno e intento: no adelantarse al sondeo
                         if marca not in escaneados:
                             escaneados.add(marca)
                             pp.escanear(clave + "\n")
