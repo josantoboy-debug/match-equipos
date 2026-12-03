@@ -1,0 +1,29 @@
+{
+  "firmware": "C:/Firmware/SGFA610000217-5670v2-lla-5670LLA-v0.60.10.sec.gsdf",
+  "version_objetivo": "SGFA610000217",
+  "usuario": "admin",
+  "modem_host": "192.168.60.1",
+  "modem_puerto": 443,
+  "modem_esquema": "https",
+  "subred": "192.168.60.",
+  "adaptadores": [],
+  "navegador": "msedge",
+  "visible": false,
+  "grabar_har": true,
+  "puerto_ui": 8765,
+  "tiempos": {
+    "enlace_estable_s": 3,
+    "espera_web_s": 20,
+    "subida_max_s": 300,
+    "caida_max_s": 600,
+    "reinicio_max_s": 900,
+    "desconexion_s": 6
+  },
+  "portapapeles": {
+    "api_url": "https://script.google.com/macros/s/AKfycbzJbiI9kLWQNBSXQddD7OAQgoqAuGzgQz6-X85Hjhcv4cS1mdcHBCUY2_kSCThDbTuZ/exec",
+    "supabase_url": "https://yvlayxmhcngdqribcmkh.supabase.co",
+    "supabase_key": "sb_publishable_9XPD5yoq2N1CQCnYt3D7Fg_IGQrZbJN",
+    "app": "match-equipos",
+    "intervalo_s": 5
+  }
+}

@@ -1,0 +1,9 @@
+# Firmware, configuración local y registros: nunca se publican
+*.gsdf
+config.json
+registros/
+__pycache__/
+.venv/
+build/
+dist/
+*.spec

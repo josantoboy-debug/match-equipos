@@ -333,8 +333,10 @@ function pruebasServidor() {
   assert.ok(textos(p({ accion: 'listar', token: tS })).includes('clave-secreta-ficticia'), 'sigue viva a los 9 min');
   S.ctx.ahora_ = () => new Date(Date.now() + 11 * 60000);
   assert.ok(!textos(p({ accion: 'listar', token: tS })).includes('clave-secreta-ficticia'), 'a los 11 min ya no se lista');
+  // v5: listar solo lee (sin candado); la purga la hace el siguiente guardado
+  p({ accion: 'guardar', token: tS, texto: 'dispara-purga' });
   assert.ok(!S.filas.some(f => f[2] === 'clave-secreta-ficticia'), 'y se borró de la hoja');
-  assert.strictEqual(S.filas.length, antes + 1, 'la normal sigue en la hoja');
+  assert.strictEqual(S.filas.length, antes + 2, 'la normal sigue en la hoja');
   S.ctx.ahora_ = real;
 
   const g = S.ctx.doGet();
