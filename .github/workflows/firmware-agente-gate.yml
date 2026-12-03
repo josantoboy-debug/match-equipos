@@ -1,0 +1,41 @@
+name: Firmware agente gate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'firmware-agente/**'
+      - '.github/workflows/firmware-agente-gate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firmware-agente-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: firmware-agente
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Text integrity and syntax
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(git ls-files . ':!*.bat' ':!*.ps1')
+          python3 ../scripts/verify_text_integrity.py "${files[@]}"
+          python3 -m py_compile agente.py fw/*.py tests/*.py
+
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Three simulated modems at once
+        run: python tests/prueba_e2e.py --chromium chromium

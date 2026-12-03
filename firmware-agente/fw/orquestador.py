@@ -1,0 +1,477 @@
+"""Máquina de estados por puerto y turno de escaneo.
+
+Cada adaptador USB-LAN es un "puerto" con su propio ciclo:
+
+  SIN_ENLACE → ESPERANDO_CLAVE → INICIANDO_SESION → LEYENDO_VERSION → SUBIENDO
+             → REINICIANDO → VERIFICANDO → LISTO_OK / LISTO_FALLO / SIN_VERIFICAR
+  (o LISTO_YA si ya tenía la versión, CLAVE_INCORRECTA si el módem rechaza la clave, ERROR)
+
+Turno de escaneo: solo el puerto que va primero en la cola toma la siguiente entrada
+nueva de Portapapeles; así una clave nunca va a otro módem. Un puerto nunca reintenta
+con una clave ya usada: tras un rechazo espera un escaneo nuevo o una clave manual.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+import psutil
+from playwright.async_api import async_playwright
+
+from . import puertos as red
+from .config import Config
+from .modem import ClaveIncorrecta, ErrorModem, SesionModem
+from .portapapeles import ErrorPortapapeles, Portapapeles, clave_de, mas_reciente
+from .proxy import ProxyAdaptador
+from .registro import Registro
+
+log = logging.getLogger("orquestador")
+
+ETIQUETAS = {
+    "SIN_ENLACE": "Conecta un módem",
+    "ESPERANDO_CLAVE": "Esperando contraseña",
+    "CLAVE_INCORRECTA": "Contraseña rechazada",
+    "ESPERANDO_WEB": "Módem encendiendo",
+    "INICIANDO_SESION": "Entrando al panel",
+    "LEYENDO_VERSION": "Leyendo versión",
+    "SUBIENDO": "Subiendo firmware",
+    "REINICIANDO": "Reiniciando (no desconectar)",
+    "VERIFICANDO": "Verificando versión",
+    "LISTO_OK": "Actualizado",
+    "LISTO_YA": "Ya estaba actualizado",
+    "LISTO_FALLO": "No se actualizó",
+    "SIN_VERIFICAR": "Subido, sin verificar",
+    "ERROR": "Error",
+}
+FINALES = {"LISTO_OK", "LISTO_YA", "LISTO_FALLO", "SIN_VERIFICAR", "ERROR"}
+
+
+class Desconectado(Exception):
+    pass
+
+
+@dataclass
+class Puerto:
+    adaptador: red.Adaptador
+    estado: str = "SIN_ENLACE"
+    detalle: str = ""
+    clave: str | None = None
+    clave_origen: str = ""
+    clave_id: str | None = None
+    clave_manual: str | None = None
+    mac: str | None = None
+    version_antes: str = ""
+    version_despues: str = ""
+    inicio: float | None = None
+    cambio: float = field(default_factory=time.time)
+    intentos: int = 0
+    marca: set | None = None          # ids de Portapapeles que ya existían cuando el puerto quedó libre
+    libre_desde: float = field(default_factory=time.time)
+    reintentar: bool = False
+    web_ok: bool = False
+    pasos: list = field(default_factory=list)
+    proxy: ProxyAdaptador | None = None
+    diagnostico: str = ""
+
+    def poner(self, estado: str, detalle: str = "") -> None:
+        if estado == self.estado and detalle == self.detalle:
+            return
+        if estado != self.estado:
+            self.pasos.append({"t": time.time(), "estado": estado})
+            self.pasos = self.pasos[-20:]
+            self.cambio = time.time()
+        self.estado = estado
+        self.detalle = detalle
+        log.info("[%s] %s %s", self.adaptador.nombre, estado, detalle)
+
+    def nuevo_ciclo(self) -> None:
+        self.clave = self.clave_manual = self.clave_id = None
+        self.clave_origen = self.version_antes = self.version_despues = self.diagnostico = ""
+        self.mac = None
+        self.inicio = None
+        self.intentos = 0
+        self.reintentar = False
+        self.pasos = []
+
+
+class Orquestador:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.puertos: dict[str, Puerto] = {}
+        self.cola: list[str] = []                    # puertos esperando clave, en orden de llegada
+        self.ids_usados: set[str] = set()
+        self.pp = Portapapeles(cfg.portapapeles)
+        self.pp_error = ""
+        self.registro = Registro(Path(cfg.carpeta_registros))
+        self.avisos: list[str] = []
+        self._tareas: list[asyncio.Task] = []
+        self._pw = None
+        self._har_grabados = 0
+        self._cerrando = False
+
+    # ---------- ciclo de vida ----------
+    async def iniciar(self) -> None:
+        self._pw = await async_playwright().start()
+        self._tareas.append(asyncio.create_task(self._vigilar_adaptadores()))
+        self._tareas.append(asyncio.create_task(self._sondear_portapapeles()))
+
+    async def detener(self) -> None:
+        self._cerrando = True
+        for t in self._tareas:
+            t.cancel()
+        await asyncio.gather(*self._tareas, return_exceptions=True)
+        for p in self.puertos.values():
+            if p.proxy:
+                await p.proxy.cerrar()
+        await self.pp.cerrar()
+        if self._pw:
+            await self._pw.stop()
+
+    async def _vigilar_adaptadores(self) -> None:
+        while True:
+            try:
+                for a in red.descubrir(self.cfg):
+                    if a.nombre not in self.puertos:
+                        p = Puerto(a)
+                        p.proxy = ProxyAdaptador(a.ip, self.cfg.modem_host, {self.cfg.modem_puerto, 80})
+                        await p.proxy.iniciar()
+                        self.puertos[a.nombre] = p
+                        self._tareas.append(asyncio.create_task(self._ciclo_puerto(p)))
+                        log.info("Adaptador nuevo: %s (%s), proxy 127.0.0.1:%s", a.nombre, a.ip, p.proxy.puerto)
+                dup = [] if self.cfg.adaptadores else red.ips_duplicadas(self.cfg)
+                self.avisos = [f"Hay adaptadores con la misma IP ({', '.join(dup)}): ponles IP fija con "
+                               "configurar-adaptadores.ps1"] if dup else []
+            except Exception:
+                log.exception("Error buscando adaptadores")
+            await asyncio.sleep(5)
+
+    # ---------- Portapapeles ----------
+    async def _sondear_portapapeles(self) -> None:
+        while True:
+            await asyncio.sleep(float(self.cfg.portapapeles.get("intervalo_s", 3)))
+            if not self.pp.conectado:
+                continue
+            libres = [p for p in self.puertos.values() if p.marca is None]
+            if not self.cola and not libres:
+                continue
+            try:
+                items = await self.pp.listar()
+                self.pp_error = ""
+            except ErrorPortapapeles as e:
+                self.pp_error = str(e)
+                continue
+            for p in libres:
+                # lo escaneado ANTES de que el puerto quedara libre no es para este módem
+                p.marca = {str(it.get("id")) for it in items if not _posterior(it, p.libre_desde)}
+            if not self.cola:
+                continue
+            cabeza = self.puertos[self.cola[0]]
+            if cabeza.clave or cabeza.marca is None:
+                continue
+            nuevas = [it for it in items
+                      if str(it.get("id")) not in cabeza.marca and str(it.get("id")) not in self.ids_usados]
+            elegida = mas_reciente(nuevas)
+            if elegida:
+                # la más reciente gana; las anteriores sin usar se descartan para que no lleguen a otro módem
+                self.ids_usados.update(str(it.get("id")) for it in nuevas)
+                cabeza.clave = clave_de(elegida.get("texto", ""))
+                cabeza.clave_id = str(elegida.get("id"))
+                cabeza.clave_origen = "portapapeles"
+                log.info("[%s] clave tomada de Portapapeles", cabeza.adaptador.nombre)
+
+    def marcar_libre(self, p: Puerto) -> None:
+        p.marca = None   # el sondeo tomará la foto de lo que ya existía
+        p.libre_desde = time.time()
+
+    # ---------- acciones desde la interfaz ----------
+    def clave_manual(self, nombre: str, clave: str) -> None:
+        p = self.puertos[nombre]
+        if p.estado not in ("ESPERANDO_CLAVE", "CLAVE_INCORRECTA", "ESPERANDO_WEB"):
+            raise ValueError("Ese puerto no está esperando contraseña")
+        p.clave = clave.strip()
+        p.clave_origen = "manual"
+        p.clave_id = None
+
+    def pedir_reintento(self, nombre: str) -> None:
+        self.puertos[nombre].reintentar = True
+
+    # ---------- ciclo por puerto ----------
+    def _enlace_fisico(self, p: Puerto) -> bool | None:
+        stats = psutil.net_if_stats().get(p.adaptador.nombre)
+        return None if stats is None else bool(stats.isup)
+
+    async def _vivo(self, p: Puerto) -> bool:
+        p.web_ok = await red.web_responde(self.cfg, p.adaptador.ip)
+        return p.web_ok
+
+    async def _esperar(self, p: Puerto, condicion, maximo: float, cada: float = 1.0) -> bool:
+        limite = time.monotonic() + maximo
+        while time.monotonic() < limite:
+            if await condicion():
+                return True
+            await asyncio.sleep(cada)
+        return False
+
+    async def _ciclo_puerto(self, p: Puerto) -> None:
+        self.marcar_libre(p)
+        siguiente_con_enlace = False
+        while not self._cerrando:
+            try:
+                siguiente_con_enlace = await self._un_modem(p, siguiente_con_enlace)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("[%s] fallo inesperado", p.adaptador.nombre)
+                p.poner("ERROR", "Fallo inesperado del agente (ver agente.log)")
+                await asyncio.sleep(3)
+            finally:
+                if p.adaptador.nombre in self.cola:
+                    self.cola.remove(p.adaptador.nombre)
+
+    async def _un_modem(self, p: Puerto, ya_conectado: bool) -> bool:
+        """Atiende un módem de principio a fin. Devuelve True si al terminar ya hay otro conectado."""
+        cfg = self.cfg
+        if not ya_conectado:
+            p.nuevo_ciclo()
+            p.poner("SIN_ENLACE")
+            # espera cable (enlace físico) o, si no se puede leer, que la web responda
+            while True:
+                fisico = self._enlace_fisico(p)
+                if fisico or await self._vivo(p):
+                    break
+                await asyncio.sleep(1)
+        p.inicio = p.inicio or time.time()
+
+        # 1) Contraseña y web listas, en paralelo: se puede escanear mientras el módem enciende
+        estable = 0.0
+        caido_desde = None
+        en_cola = False
+        while True:
+            vivo = await self._vivo(p)
+            fisico = self._enlace_fisico(p)
+            if not vivo and fisico is False:
+                caido_desde = caido_desde or time.monotonic()
+                if time.monotonic() - caido_desde > cfg.t("desconexion_s"):
+                    self._fin_ciclo(p, "")
+                    return False
+            else:
+                caido_desde = None
+            estable = estable + 1 if vivo else 0
+            if not p.clave and not en_cola:
+                self.cola.append(p.adaptador.nombre)
+                en_cola = True
+            if p.clave and en_cola:
+                self.cola.remove(p.adaptador.nombre)
+                en_cola = False
+            if p.clave and estable >= cfg.t("enlace_estable_s"):
+                break
+            if not p.clave:
+                p.poner("CLAVE_INCORRECTA" if p.intentos else "ESPERANDO_CLAVE",
+                        "Escanea otra vez la etiqueta o escribe la clave" if p.intentos else "")
+            else:
+                p.poner("ESPERANDO_WEB", "La web del módem aún no responde")
+            await asyncio.sleep(1)
+
+        # 2) Login + versión + subida (navegador abierto hasta que el módem cae)
+        sesion = self._sesion(p)
+        try:
+            await sesion.abrir(grabar_har=self._grabar())
+            p.poner("INICIANDO_SESION")
+            try:
+                await sesion.login(p.clave)
+            except ClaveIncorrecta as e:
+                p.intentos += 1
+                if p.clave_id:
+                    self.ids_usados.add(p.clave_id)
+                p.clave = None
+                p.clave_id = None
+                p.poner("CLAVE_INCORRECTA", str(e))
+                await sesion.cerrar()
+                return True   # mismo módem: vuelve a esperar un escaneo nuevo o clave manual
+            p.mac = await red.mac_del_modem(cfg, p.adaptador.ip)
+            p.poner("LEYENDO_VERSION")
+            p.version_antes = await sesion.version()
+            if cfg.version_objetivo.lower() in p.version_antes.lower():
+                p.version_despues = p.version_antes
+                p.poner("LISTO_YA", p.version_antes)
+                self.registro.anotar(p, "ya_actualizado")
+                await sesion.cerrar()
+                return await self._esperar_retiro(p)
+            p.poner("SUBIENDO", f"{Path(cfg.firmware).name} sobre {p.version_antes}")
+            await sesion.subir_firmware(cfg.firmware)
+            p.poner("REINICIANDO", "Grabando firmware; no desconectes la corriente")
+            cayo = await self._esperar(p, lambda: self._no(self._vivo(p)), cfg.t("caida_max_s"), 2)
+        except Exception as e:
+            destino = await sesion.diagnostico(str(e))
+            p.diagnostico = str(destino or "")
+            await sesion.cerrar()
+            p.poner("ERROR", str(e) if isinstance(e, ErrorModem) else f"Error del navegador: {e}")
+            self.registro.anotar(p, "error")
+            return await self._esperar_retiro(p)
+        await sesion.cerrar()
+        if not cayo:
+            p.poner("ERROR", "El módem no se reinició tras subir el firmware")
+            self.registro.anotar(p, "no_reinicio")
+            return await self._esperar_retiro(p)
+
+        # 3) Reinicio: esperar a que vuelva
+        volvio = await self._esperar(p, lambda: self._estable(p, 3), cfg.t("reinicio_max_s"), 3)
+        if not volvio:
+            p.poner("SIN_VERIFICAR", "Subido; el módem no volvió a responder (¿se desconectó?)")
+            self.registro.anotar(p, "sin_verificar")
+            return await self._esperar_retiro(p)
+        mac = await red.mac_del_modem(cfg, p.adaptador.ip)
+        if p.mac and mac and mac != p.mac:
+            p.poner("SIN_VERIFICAR", "Subido; se cambió el módem antes de verificar")
+            self.registro.anotar(p, "sin_verificar")
+            return True   # ya hay otro módem en este puerto
+
+        # 4) Verificación
+        p.poner("VERIFICANDO", "Esperando a que cargue el panel")
+        await asyncio.sleep(cfg.t("espera_web_s"))
+        ultimo = ""
+        for intento in range(3):
+            sesion = self._sesion(p)
+            try:
+                await sesion.abrir(grabar_har=False)
+                await sesion.login(p.clave)
+                p.version_despues = await sesion.version()
+                await sesion.cerrar()
+                break
+            except ClaveIncorrecta as e:
+                ultimo = f"No pude entrar tras el reinicio: {e}"
+                await sesion.cerrar()
+                break
+            except Exception as e:
+                ultimo = str(e)
+                await sesion.diagnostico(f"verificación {intento + 1}: {e}")
+                await sesion.cerrar()
+                await asyncio.sleep(20)
+        if cfg.version_objetivo.lower() in p.version_despues.lower():
+            p.poner("LISTO_OK", f"{p.version_antes} → {p.version_despues}")
+            self.registro.anotar(p, "ok")
+        elif p.version_despues:
+            p.poner("LISTO_FALLO", f"Sigue en {p.version_despues}")
+            self.registro.anotar(p, "version_distinta")
+        else:
+            p.poner("SIN_VERIFICAR", ultimo or "No pude leer la versión")
+            self.registro.anotar(p, "sin_verificar")
+        return await self._esperar_retiro(p)
+
+    def _sesion(self, p: Puerto) -> SesionModem:
+        etiqueta = "".join(c if c.isalnum() else "-" for c in p.adaptador.nombre)
+        return SesionModem(self._pw, self.cfg, p.proxy.puerto, etiqueta, Path(self.cfg.carpeta_registros))
+
+    def _grabar(self) -> bool:
+        # El .har solo se graba en las 2 primeras sesiones (sirve para aprender la API del módem)
+        if not self.cfg.grabar_har or self._har_grabados >= 2:
+            return False
+        self._har_grabados += 1
+        return True
+
+    @staticmethod
+    async def _no(corutina) -> bool:
+        return not await corutina
+
+    async def _estable(self, p: Puerto, segundos: int) -> bool:
+        for _ in range(segundos):
+            if not await self._vivo(p):
+                return False
+            await asyncio.sleep(1)
+        return True
+
+    async def _esperar_retiro(self, p: Puerto) -> bool:
+        """Estado final: espera a que retiren el cable (o cambien el módem, o pidan reintentar)."""
+        caido_desde = None
+        mac_inicial = p.mac
+        vueltas = 0
+        while True:
+            if p.reintentar:
+                p.reintentar = False
+                clave = p.clave if p.estado not in ("CLAVE_INCORRECTA",) else None
+                intentos = p.intentos
+                p.nuevo_ciclo()
+                p.clave, p.clave_origen, p.intentos = clave, ("anterior" if clave else ""), intentos
+                return True
+            vivo = await self._vivo(p)
+            if not vivo:
+                caido_desde = caido_desde or time.monotonic()
+                if time.monotonic() - caido_desde >= self.cfg.t("desconexion_s"):
+                    self._fin_ciclo(p, "")
+                    return False
+            else:
+                caido_desde = None
+                vueltas += 1
+                if mac_inicial and vueltas % 5 == 0:
+                    mac = await red.mac_del_modem(self.cfg, p.adaptador.ip)
+                    if mac and mac != mac_inicial:
+                        self._fin_ciclo(p, "")
+                        return True
+            await asyncio.sleep(1)
+
+    def _fin_ciclo(self, p: Puerto, _motivo: str) -> None:
+        self.marcar_libre(p)
+        p.nuevo_ciclo()
+        p.poner("SIN_ENLACE")
+
+    # ---------- estado para la interfaz ----------
+    def estado(self) -> dict:
+        ahora = time.time()
+        lista = []
+        for nombre, p in sorted(self.puertos.items()):
+            lista.append({
+                "nombre": nombre,
+                "ip": p.adaptador.ip,
+                "estado": p.estado,
+                "etiqueta": ETIQUETAS.get(p.estado, p.estado),
+                "detalle": p.detalle,
+                "final": p.estado in FINALES,
+                "turno": bool(self.cola) and self.cola[0] == nombre and not p.clave,
+                "en_cola": self.cola.index(nombre) + 1 if nombre in self.cola else 0,
+                "clave": _enmascarar(p.clave),
+                "clave_origen": p.clave_origen,
+                "intentos": p.intentos,
+                "mac": p.mac or "",
+                "version_antes": p.version_antes,
+                "version_despues": p.version_despues,
+                "transcurrido": int(ahora - p.inicio) if p.inicio else 0,
+                "en_estado": int(ahora - p.cambio),
+                "web": p.web_ok,
+                "diagnostico": p.diagnostico,
+                "pasos": [s["estado"] for s in p.pasos],
+            })
+        return {
+            "firmware": Path(self.cfg.firmware).name,
+            "objetivo": self.cfg.version_objetivo,
+            "puertos": lista,
+            "turno": self.cola[0] if self.cola else None,
+            "portapapeles": {
+                "configurado": self.pp.configurado,
+                "conectado": self.pp.conectado,
+                "operador": (self.pp.operador or {}).get("name", ""),
+                "error": self.pp_error,
+            },
+            "avisos": self.avisos,
+            "hoy": self.registro.resumen_hoy(),
+        }
+
+
+def _posterior(item: dict, instante: float) -> bool:
+    """True si la entrada se creó después de `instante` (con 2 s de margen por relojes)."""
+    try:
+        fecha = datetime.fromisoformat(str(item.get("fecha", "")).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if fecha.tzinfo is None:
+        fecha = fecha.replace(tzinfo=timezone.utc)
+    return fecha.timestamp() > instante - 2
+
+
+def _enmascarar(clave: str | None) -> str:
+    if not clave:
+        return ""
+    return clave[:2] + "•" * max(3, len(clave) - 2)

@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Actualizador de firmware</title>
+<style>
+:root{
+  --bg:#090d14;--bg2:#14213a;--card:#111824;--campo:#0b111b;--line:#263247;--line2:#34445f;
+  --text:#edf3fb;--muted:#9ba9bd;--accent:#4f8cff;--pri:#2457a7;--sec:#182234;
+  --danger:#ff9a9a;--danger-bg:#2a1418;--ok:#7ee2a8;--ok-bg:rgba(126,226,168,.12);
+  --warn:#ffd989;--warn-bg:rgba(255,217,137,.1);--info:#8fb8ff;--info-bg:rgba(79,140,255,.12);
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;color:var(--text);font:15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;
+  background:radial-gradient(circle at top,var(--bg2) 0,var(--bg) 42%);background-color:var(--bg)}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--line)}
+h1{margin:0;font-size:1.25rem}
+.sub{margin:2px 0 0;color:var(--muted);font-size:.85rem}
+.sub code{font-family:var(--mono);color:var(--text)}
+main{padding:16px 20px;max-width:1400px;margin:0 auto}
+.btn{font:inherit;font-weight:600;padding:9px 14px;border-radius:10px;border:1px solid var(--line2);background:var(--sec);color:var(--text);cursor:pointer}
+.btn.pri{background:var(--pri);border-color:var(--pri);color:#fff}
+.btn:disabled{opacity:.55;cursor:default}
+.btn:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+input,select{font:inherit;color:var(--text);background:var(--campo);border:1px solid var(--line2);border-radius:10px;padding:9px 10px}
+.pp{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pp .estado{font-size:.85rem;color:var(--muted)}
+.pp .estado b{color:var(--ok)}
+.resumen{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.chip{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:6px 12px;font-size:.85rem;color:var(--muted)}
+.chip b{color:var(--text);font-size:1rem;margin-right:4px}
+.turno{display:none;align-items:center;gap:14px;padding:14px 18px;border-radius:14px;margin-bottom:14px;
+  background:var(--info-bg);border:2px solid var(--accent);font-size:1.15rem}
+.turno.on{display:flex}
+.turno .icono{font-size:1.8rem}
+.aviso{padding:10px 14px;border-radius:12px;margin-bottom:12px;background:var(--warn-bg);border:1px solid var(--warn);color:var(--warn)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.puerto{background:var(--card);border:2px solid var(--line);border-radius:16px;padding:14px;display:flex;flex-direction:column;gap:10px;min-height:250px}
+.puerto h2{margin:0;font-size:1.05rem;display:flex;justify-content:space-between;gap:8px}
+.puerto h2 small{font-weight:400;color:var(--muted);font-family:var(--mono);font-size:.8rem}
+.badge{align-self:flex-start;font-weight:700;padding:6px 12px;border-radius:999px;font-size:.95rem}
+.det{color:var(--muted);font-size:.88rem;min-height:1.2em;overflow-wrap:anywhere}
+.filas{display:grid;grid-template-columns:auto 1fr;gap:3px 10px;font-size:.85rem}
+.filas dt{color:var(--muted)}.filas dd{margin:0;font-family:var(--mono);overflow-wrap:anywhere}
+.pasos{display:flex;gap:4px}
+.pasos span{flex:1;height:6px;border-radius:3px;background:var(--line)}
+.pasos span.hecho{background:var(--accent)}
+.pasos span.ok{background:var(--ok)}.pasos span.mal{background:var(--danger)}
+.manual{display:flex;gap:6px}.manual input{flex:1;min-width:0;font-family:var(--mono)}
+.acciones{margin-top:auto;display:flex;gap:8px;flex-wrap:wrap}
+/* colores con significado fijo (leyenda abajo) */
+.c-gris{border-color:var(--line)}.c-gris .badge{background:var(--sec);color:var(--muted)}
+.c-azul{border-color:var(--accent)}.c-azul .badge{background:var(--info-bg);color:var(--info)}
+.c-ambar{border-color:var(--warn)}.c-ambar .badge{background:var(--warn-bg);color:var(--warn)}
+.c-verde{border-color:var(--ok)}.c-verde .badge{background:var(--ok-bg);color:var(--ok)}
+.c-rojo{border-color:var(--danger)}.c-rojo .badge{background:var(--danger-bg);color:var(--danger)}
+.c-azul.turno-on{box-shadow:0 0 0 4px rgba(79,140,255,.35)}
+.leyenda{display:flex;flex-wrap:wrap;gap:14px;margin-top:18px;color:var(--muted);font-size:.82rem}
+.leyenda i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:5px;vertical-align:-1px}
+.vacio{color:var(--muted);padding:30px;text-align:center;border:1px dashed var(--line2);border-radius:16px}
+.err{color:var(--danger);font-size:.85rem;min-height:1.1em;margin:0}
+@media (max-width:600px){header,main{padding:12px 16px}.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Actualizador de firmware · F@st 5670V2</h1>
+    <p class="sub">Firmware <code id="fw">…</code> → versión <code id="obj">…</code></p>
+  </div>
+  <div class="pp" id="pp">
+    <span class="estado" id="ppEstado">Portapapeles: …</span>
+    <select id="ppOperador" hidden aria-label="Operador"></select>
+    <input id="ppPin" type="password" inputmode="numeric" placeholder="PIN" size="6" hidden aria-label="PIN">
+    <button class="btn pri" id="ppEntrar" hidden>Conectar</button>
+    <button class="btn" id="ppSalir" hidden>Salir</button>
+    <button class="btn" id="sonido" title="Sonido">🔔 Sonido</button>
+  </div>
+</header>
+<main>
+  <p class="err" id="ppErr"></p>
+  <div id="avisos"></div>
+  <div class="turno" id="turno" role="status" aria-live="polite"><span class="icono">📷</span><span id="turnoTxt"></span></div>
+  <div class="resumen">
+    <span class="chip"><b id="nOk">0</b>actualizados hoy</span>
+    <span class="chip"><b id="nYa">0</b>ya estaban al día</span>
+    <span class="chip"><b id="nMal">0</b>con fallo</span>
+  </div>
+  <div class="grid" id="grid"><div class="vacio">Buscando adaptadores con IP 192.168.60.x…</div></div>
+  <div class="leyenda">
+    <span><i style="background:var(--muted)"></i>Libre / esperando</span>
+    <span><i style="background:var(--accent)"></i>Tu turno o trabajando</span>
+    <span><i style="background:var(--warn)"></i>No desconectar / revisar</span>
+    <span><i style="background:var(--ok)"></i>Listo: retira el módem</span>
+    <span><i style="background:var(--danger)"></i>Error</span>
+  </div>
+</main>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var COLOR = {
+    SIN_ENLACE: 'gris', ESPERANDO_CLAVE: 'azul', ESPERANDO_WEB: 'gris', INICIANDO_SESION: 'azul',
+    LEYENDO_VERSION: 'azul', SUBIENDO: 'azul', REINICIANDO: 'ambar', VERIFICANDO: 'ambar',
+    CLAVE_INCORRECTA: 'rojo', LISTO_OK: 'verde', LISTO_YA: 'verde', LISTO_FALLO: 'rojo',
+    SIN_VERIFICAR: 'ambar', ERROR: 'rojo'
+  };
+  var ORDEN = ['ESPERANDO_CLAVE', 'INICIANDO_SESION', 'LEYENDO_VERSION', 'SUBIENDO', 'REINICIANDO', 'VERIFICANDO', 'FIN'];
+  var ESPERA_CLAVE = { ESPERANDO_CLAVE: 1, CLAVE_INCORRECTA: 1, ESPERANDO_WEB: 1 };
+  var sonidoOn = true;
+  try { sonidoOn = localStorage.getItem('fw-sonido') !== '0'; } catch (e) { /* sin almacenamiento */ }
+  var previo = {};
+  var turnoPrevio = null;
+  var ctxAudio = null;
+  var escribiendo = {};
+
+  function post(url, cuerpo) {
+    return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Agente': '1' },
+      body: JSON.stringify(cuerpo || {}) }).then(function (r) { return r.json(); });
+  }
+
+  function tono(frecs) {
+    if (!sonidoOn) return;
+    try {
+      ctxAudio = ctxAudio || new (window.AudioContext || window.webkitAudioContext)();
+      var t = ctxAudio.currentTime;
+      frecs.forEach(function (f, i) {
+        var o = ctxAudio.createOscillator(), g = ctxAudio.createGain();
+        o.frequency.value = f; o.connect(g); g.connect(ctxAudio.destination);
+        g.gain.setValueAtTime(0.0001, t + i * 0.18);
+        g.gain.exponentialRampToValueAtTime(0.25, t + i * 0.18 + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.18 + 0.16);
+        o.start(t + i * 0.18); o.stop(t + i * 0.18 + 0.17);
+      });
+    } catch (e) { /* audio no disponible */ }
+  }
+
+  function mmss(s) { s = Math.max(0, s | 0); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+
+  function el(tag, clase, texto) {
+    var e = document.createElement(tag);
+    if (clase) e.className = clase;
+    if (texto !== undefined) e.textContent = texto;
+    return e;
+  }
+
+  function fila(dl, k, v) { if (!v) return; dl.appendChild(el('dt', '', k)); dl.appendChild(el('dd', '', v)); }
+
+  function tarjeta(p) {
+    var c = el('section', 'puerto c-' + (COLOR[p.estado] || 'gris') + (p.turno ? ' turno-on' : ''));
+    c.dataset.puerto = p.nombre;
+    var h = el('h2', '', p.nombre); h.appendChild(el('small', '', p.ip)); c.appendChild(h);
+    var b = el('span', 'badge', (p.estado === 'LISTO_OK' || p.estado === 'LISTO_YA' ? '✓ ' : '') + p.etiqueta);
+    c.appendChild(b);
+    var det = p.detalle;
+    if (p.estado === 'ESPERANDO_CLAVE') det = p.turno ? 'Escanea ahora la etiqueta de este módem' : 'En cola de escaneo (#' + p.en_cola + ')';
+    if (p.estado === 'REINICIANDO' || p.estado === 'VERIFICANDO') det = (det ? det + ' · ' : '') + mmss(p.en_estado);
+    if (COLOR[p.estado] === 'verde') det = det + ' · Retira el módem y conecta el siguiente';
+    c.appendChild(el('div', 'det', det));
+
+    var pasos = el('div', 'pasos');
+    var idx = ORDEN.indexOf(p.final ? 'FIN' : p.estado);
+    ORDEN.forEach(function (_, i) {
+      var s = el('span');
+      if (p.final && i === ORDEN.length - 1) s.className = COLOR[p.estado] === 'verde' ? 'ok' : 'mal';
+      else if (idx >= 0 && i <= idx) s.className = 'hecho';
+      pasos.appendChild(s);
+    });
+    if (p.estado !== 'SIN_ENLACE') c.appendChild(pasos);
+
+    var dl = el('dl', 'filas');
+    fila(dl, 'Clave', p.clave ? p.clave + ' (' + p.clave_origen + ')' : '');
+    fila(dl, 'Antes', p.version_antes);
+    fila(dl, 'Después', p.version_despues);
+    fila(dl, 'MAC', p.mac);
+    fila(dl, 'Tiempo', p.transcurrido ? mmss(p.transcurrido) : '');
+    fila(dl, 'Diagnóstico', p.diagnostico);
+    c.appendChild(dl);
+
+    if (ESPERA_CLAVE[p.estado] && !p.clave) {
+      var m = el('form', 'manual');
+      var inp = el('input'); inp.placeholder = 'Clave manual'; inp.autocomplete = 'off'; inp.spellcheck = false;
+      inp.value = escribiendo[p.nombre] || '';
+      inp.addEventListener('input', function () { escribiendo[p.nombre] = inp.value; });
+      var ok = el('button', 'btn pri', 'Usar'); ok.type = 'submit';
+      m.appendChild(inp); m.appendChild(ok);
+      m.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        ok.disabled = true;
+        post('/api/clave', { puerto: p.nombre, clave: inp.value }).then(function (r) {
+          if (!r.ok) alertar(r.error); else delete escribiendo[p.nombre];
+          refrescar();
+        });
+      });
+      c.appendChild(m);
+    }
+    if (p.final && COLOR[p.estado] !== 'verde') {
+      var a = el('div', 'acciones');
+      var r = el('button', 'btn', '↻ Reintentar este módem');
+      r.addEventListener('click', function () { r.disabled = true; post('/api/reintentar', { puerto: p.nombre }).then(refrescar); });
+      a.appendChild(r);
+      c.appendChild(a);
+    }
+    return c;
+  }
+
+  function alertar(msg) { $('ppErr').textContent = msg || ''; }
+
+  function pintar(s) {
+    $('fw').textContent = s.firmware; $('obj').textContent = s.objetivo;
+    $('nOk').textContent = s.hoy.ok; $('nYa').textContent = s.hoy.ya_actualizado; $('nMal').textContent = s.hoy.fallos;
+    var pp = s.portapapeles;
+    $('ppEstado').innerHTML = '';
+    $('ppEstado').appendChild(document.createTextNode('Portapapeles: '));
+    var bEst = el('b', '', pp.conectado ? pp.operador || 'conectado' : (pp.configurado ? 'sin conectar' : 'no configurado'));
+    if (!pp.conectado) bEst.style.color = 'var(--warn)';
+    $('ppEstado').appendChild(bEst);
+    var mostrarLogin = pp.configurado && !pp.conectado;
+    $('ppOperador').hidden = $('ppPin').hidden = $('ppEntrar').hidden = !mostrarLogin;
+    $('ppSalir').hidden = !pp.conectado;
+    if (mostrarLogin && !$('ppOperador').options.length) cargarOperadores();
+    if (pp.error) alertar(pp.error);
+
+    $('avisos').textContent = '';
+    s.avisos.forEach(function (a) { $('avisos').appendChild(el('div', 'aviso', a)); });
+
+    var t = s.puertos.filter(function (p) { return p.turno; })[0];
+    $('turno').classList.toggle('on', !!t);
+    if (t) {
+      $('turnoTxt').textContent = 'Escanea la etiqueta del módem en ' + t.nombre +
+        (pp.conectado ? '' : ' (o escribe la clave: Portapapeles no está conectado)');
+    }
+    if (t && t.nombre !== turnoPrevio) tono([660, 880]);
+    turnoPrevio = t ? t.nombre : null;
+
+    var activo = document.activeElement;
+    var foco = activo && activo.closest && activo.closest('.puerto') ? activo.closest('.puerto').dataset.puerto : null;
+    var grid = $('grid');
+    grid.textContent = '';
+    if (!s.puertos.length) grid.appendChild(el('div', 'vacio', 'No hay adaptadores con IP 192.168.60.x. Conecta un adaptador USB-LAN y ejecuta configurar-adaptadores.ps1.'));
+    s.puertos.forEach(function (p) {
+      var antes = previo[p.nombre];
+      if (antes && antes !== p.estado) {
+        if (p.estado === 'LISTO_OK' || p.estado === 'LISTO_YA') tono([784, 988, 1318]);
+        else if (COLOR[p.estado] === 'rojo') tono([330, 220]);
+      }
+      previo[p.nombre] = p.estado;
+      grid.appendChild(tarjeta(p));
+    });
+    if (foco) {
+      var inp = grid.querySelector('.puerto[data-puerto="' + CSS.escape(foco) + '"] input');
+      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    }
+  }
+
+  function cargarOperadores() {
+    var sel = $('ppOperador');
+    sel.appendChild(el('option', '', 'Cargando…'));
+    fetch('/api/operadores').then(function (r) { return r.json(); }).then(function (r) {
+      sel.textContent = '';
+      if (!r.ok) { sel.appendChild(el('option', '', 'Sin operadores')); alertar(r.error); return; }
+      r.operadores.forEach(function (o) { var op = el('option', '', o.name); op.value = o.id; sel.appendChild(op); });
+      try { var u = localStorage.getItem('fw-operador'); if (u) sel.value = u; } catch (e) { /* nada */ }
+    }).catch(function () { sel.textContent = ''; sel.appendChild(el('option', '', 'Sin conexión')); });
+  }
+
+  $('ppEntrar').addEventListener('click', function () {
+    var b = $('ppEntrar'); b.disabled = true; alertar('');
+    var op = $('ppOperador').value;
+    post('/api/portapapeles/entrar', { operador: op, pin: $('ppPin').value }).then(function (r) {
+      $('ppPin').value = '';
+      if (!r.ok) alertar(r.error);
+      else { try { localStorage.setItem('fw-operador', op); } catch (e) { /* nada */ } }
+      b.disabled = false; refrescar();
+    });
+  });
+  $('ppPin').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('ppEntrar').click(); });
+  $('ppSalir').addEventListener('click', function () { post('/api/portapapeles/salir').then(refrescar); });
+  function pintarSonido() { $('sonido').textContent = sonidoOn ? '🔔 Sonido' : '🔕 Silencio'; }
+  $('sonido').addEventListener('click', function () {
+    sonidoOn = !sonidoOn; pintarSonido();
+    try { localStorage.setItem('fw-sonido', sonidoOn ? '1' : '0'); } catch (e) { /* nada */ }
+    if (sonidoOn) tono([880]);
+  });
+  pintarSonido();
+
+  var enCurso = false;
+  function refrescar() {
+    if (enCurso) return;
+    enCurso = true;
+    fetch('/api/estado', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(pintar)
+      .catch(function () { alertar('El agente no responde. ¿Está abierta la ventana del agente?'); })
+      .then(function () { enCurso = false; });
+  }
+  refrescar();
+  setInterval(refrescar, 1000);
+})();
+</script>
+</body>
+</html>
