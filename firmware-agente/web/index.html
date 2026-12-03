@@ -343,7 +343,7 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
     var pp = s.portapapeles;
     $('ppLista').hidden = !pp.conectado;
     if (!pp.conectado) return;
-    var vivo = pp.leido_hace !== null && pp.leido_hace < 20;
+    var vivo = pp.leido_hace !== null && pp.leido_hace < 45;
     $('ppLeido').textContent = pp.leido ? (vivo ? '● En vivo · ' : '● Sin actualizar · ') + pp.leido : 'Leyendo…';
     $('ppLeido').style.color = pp.leido ? (vivo ? 'var(--ok)' : 'var(--warn)') : '';
     var libres = s.puertos.filter(function (p) { return ESPERAN[p.estado]; })

@@ -200,13 +200,16 @@ class Orquestador:
             self._pp_ya.clear()
             if not self.pp.conectado:
                 continue
-            # siempre cada intervalo_s (5 s): el historial del panel se mantiene al día solo
+            # con un módem esperando clave: cada intervalo_s; si no, el historial cada 30 s
+            # (Apps Script usa un candado global: consultar sin parar bloquea los guardados del celular)
+            if not self.cola and not forzado and time.time() - self.pp_items_t < 30:
+                continue
             libres = [p for p in self.puertos.values() if p.marca is None]
             try:
                 items = await self.pp.listar()
             except ErrorPortapapeles as e:
                 self.pp_fallos += 1
-                espera = min(30.0, 5.0 * 2 ** (self.pp_fallos - 1))
+                espera = min(15.0, 5.0 * self.pp_fallos)
                 log.warning("Portapapeles (fallo %d seguido): %s", self.pp_fallos, e)
                 if self.pp_fallos >= 3 or not self.pp.conectado:
                     if not self.pp_error:

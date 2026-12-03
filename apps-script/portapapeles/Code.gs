@@ -1,4 +1,4 @@
-// Portapapeles personal — backend Google Apps Script (v4)
+// Portapapeles personal — backend Google Apps Script (v5)
 // Copia de referencia del archivo "Código" del proyecto Apps Script "Portapapeles".
 // Frontend: /match-equipos/portapapeles/ en GitHub Pages (llama a doPost).
 // Acceso: la misma sesión de operador de Match Equipos / Generador PDT (Supabase).
@@ -7,6 +7,8 @@
 // Cada operador tiene su propio portapapeles (columna "operador").
 // v4: entradas secretas (columna "caduca"): no se fijan, se borran al copiarlas (lo pide el cliente)
 //     y el servidor las elimina al caducar en cualquier llamada.
+// v5: 'listar' ya no toma el candado ni purga (solo lee y oculta lo caducado). Antes cada lectura
+//     del celular y del agente de firmware bloqueaba los guardados ("Servidor ocupado").
 
 const HOJA = 'Portapapeles';
 const MAX_CHARS = 50000;     // límite de una celda de Sheets
@@ -105,11 +107,12 @@ function sesion_(token) {
 
 // ---------- Acciones (siempre limitadas al operador de la sesión) ----------
 function listar_(op) {
-  return conLock_(function () {
-    const sh = hoja_();
-    purgar_(sh);
-    return { ok: true, items: leer_(sh, op.id) };
-  });
+  // Solo lectura: sin candado, así nunca hace esperar a un guardado
+  try {
+    return { ok: true, items: leer_(hoja_(), op.id) };
+  } catch (e) {
+    return { ok: false, error: 'Error: ' + e.message };
+  }
 }
 
 function ahora_() { return new Date(); }
@@ -213,11 +216,13 @@ function leer_(sh, operadorId) {
   const n = sh.getLastRow() - 1;
   if (n < 1) return [];
   const datos = sh.getRange(2, 1, n, COLUMNAS).getValues();
+  const ahora = ahora_().getTime();
   const fijadas = [];
   const resto = [];
   datos.forEach(function (r) {
     if (String(r[3]) !== operadorId) return;
     const caduca = String(r[5] || '');
+    if (caduca && !(Date.parse(caduca) > ahora)) return;   // caducada: la borra el próximo guardado
     const item = { id: String(r[0]), fecha: String(r[1]), texto: String(r[2]), fijado: !caduca && String(r[4]) === '1' };
     if (caduca) { item.secreto = true; item.caduca = caduca; }
     (item.fijado ? fijadas : resto).push(item);
