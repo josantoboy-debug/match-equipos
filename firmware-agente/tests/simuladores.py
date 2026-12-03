@@ -46,7 +46,9 @@ async function pintar() {
     app.innerHTML = '<h2>Welcome to Sagemcom</h2><a href="#/mybox/maintenance/firmware-update">Mantenimiento</a>';
     return;
   }
-  app.innerHTML = '<h2>Actualización de software</h2><p>Versión de firmware:</p><p>' + s.version + '</p>' +
+  app.innerHTML = '<h2>Actualización de software</h2>' +
+    '<p>NOTA: El proceso de actualización tarda unos 2 minutos en completarse, y el portal de acceso se reiniciará.</p>' +
+    '<p>Versión de firmware:</p><p>' + s.version + '</p>' +
     '<button id="elegir">Elija el archivo</button><input id="f" type="file" style="display:none"><span id="n"></span>' +
     '<br><button id="act">Actualización</button>';
   document.getElementById('elegir').onclick = () => document.getElementById('f').click();
@@ -54,6 +56,15 @@ async function pintar() {
   document.getElementById('act').onclick = () => {
     const f = document.getElementById('f').files[0];
     if (!f) return;
+    // Como el 5670 real: primero pide confirmar; sin "Sí" no sube nada
+    const c = document.createElement('div');
+    c.innerHTML = '<h3>Update Software Firmware</h3><p>Su gateway se actualizará con firmware seleccionado.</p>' +
+      '<button id="no">No</button><button id="si">Sí</button>';
+    document.body.appendChild(c);
+    document.getElementById('no').onclick = () => c.remove();
+    document.getElementById('si').onclick = () => { c.remove(); subir(f); };
+  };
+  const subir = (f) => {
     const m = document.createElement('div');
     m.innerHTML = '<h3>Actualización de software</h3><p>Espere mientras se reinicia...</p>';
     document.body.appendChild(m);
@@ -72,6 +83,7 @@ class Modem:
     clave: str
     version: str
     mensaje_error: bool = True
+    no_reinicia: bool = False
     sesion: bool = False
     logins_fallidos: int = 0
     logins_ok: int = 0
@@ -154,7 +166,7 @@ class ModemsSimulados:
                 total += len(bloque)
             m.subidas += 1
             m.bytes_subidos = total
-            if total == self.tam_firmware and cabecera == b"GSDF":
+            if total == self.tam_firmware and cabecera == b"GSDF" and not m.no_reinicia:
                 async def reiniciar():
                     await asyncio.sleep(self.retraso_caida)
                     m.sesion = False

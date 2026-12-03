@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -76,6 +77,19 @@ class Puerto:
     pasos: list = field(default_factory=list)
     proxy: ProxyAdaptador | None = None
     diagnostico: str = ""
+    eventos: deque = field(default_factory=lambda: deque(maxlen=80))
+    oyente: object = None              # función que recibe cada evento (registro global)
+    vista: bytes | None = None         # última captura del navegador oculto (JPEG)
+    vista_t: float = 0.0
+
+    def evento(self, mensaje: str, nivel: str = "info") -> None:
+        """Registro de eventos visible en el panel (y en agente.log)."""
+        e = {"t": time.time(), "puerto": self.adaptador.nombre, "m": mensaje, "n": nivel}
+        self.eventos.append(e)
+        if self.oyente:
+            self.oyente(e)
+        log.log(logging.WARNING if nivel in ("warn", "error") else logging.INFO,
+                "[%s] %s", self.adaptador.nombre, mensaje)
 
     def poner(self, estado: str, detalle: str = "") -> None:
         if estado == self.estado and detalle == self.detalle:
@@ -86,7 +100,10 @@ class Puerto:
             self.cambio = time.time()
         self.estado = estado
         self.detalle = detalle
-        log.info("[%s] %s %s", self.adaptador.nombre, estado, detalle)
+        nivel = "ok" if estado in ("LISTO_OK", "LISTO_YA") else (
+            "error" if estado in ("ERROR", "LISTO_FALLO", "CLAVE_INCORRECTA") else (
+                "warn" if estado == "SIN_VERIFICAR" else "info"))
+        self.evento(ETIQUETAS.get(estado, estado) + (f": {detalle}" if detalle else ""), nivel)
 
     def nuevo_ciclo(self) -> None:
         self.clave = self.clave_manual = self.clave_id = None
@@ -112,6 +129,7 @@ class Orquestador:
         self._pw = None
         self._har_grabados = 0
         self._cerrando = False
+        self.eventos: deque = deque(maxlen=400)
 
     # ---------- ciclo de vida ----------
     async def iniciar(self) -> None:
@@ -137,6 +155,7 @@ class Orquestador:
                 for a in red.descubrir(self.cfg):
                     if a.nombre not in self.puertos:
                         p = Puerto(a)
+                        p.oyente = self.eventos.append
                         p.proxy = ProxyAdaptador(a.ip, self.cfg.modem_host, {self.cfg.modem_puerto, 80})
                         await p.proxy.iniciar()
                         self.puertos[a.nombre] = p
@@ -181,7 +200,7 @@ class Orquestador:
                 cabeza.clave = clave_de(elegida.get("texto", ""))
                 cabeza.clave_id = str(elegida.get("id"))
                 cabeza.clave_origen = "portapapeles"
-                log.info("[%s] clave tomada de Portapapeles", cabeza.adaptador.nombre)
+                cabeza.evento("Clave tomada de Portapapeles (escaneo nuevo)")
 
     def marcar_libre(self, p: Puerto) -> None:
         p.marca = None   # el sondeo tomará la foto de lo que ya existía
@@ -195,9 +214,11 @@ class Orquestador:
         p.clave = clave.strip()
         p.clave_origen = "manual"
         p.clave_id = None
+        p.evento("Clave escrita a mano")
 
     def pedir_reintento(self, nombre: str) -> None:
         self.puertos[nombre].reintentar = True
+        self.puertos[nombre].evento("Reintento pedido desde el panel")
 
     # ---------- ciclo por puerto ----------
     def _enlace_fisico(self, p: Puerto) -> bool | None:
@@ -283,6 +304,7 @@ class Orquestador:
             p.poner("INICIANDO_SESION")
             try:
                 await sesion.login(p.clave)
+                p.evento("Login correcto en el panel del módem")
             except ClaveIncorrecta as e:
                 p.intentos += 1
                 if p.clave_id:
@@ -293,8 +315,11 @@ class Orquestador:
                 await sesion.cerrar()
                 return True   # mismo módem: vuelve a esperar un escaneo nuevo o clave manual
             p.mac = await red.mac_del_modem(cfg, p.adaptador.ip)
+            if p.mac:
+                p.evento(f"MAC del módem: {p.mac}")
             p.poner("LEYENDO_VERSION")
             p.version_antes = await sesion.version()
+            p.evento(f"Versión actual: {p.version_antes}")
             if cfg.version_objetivo.lower() in p.version_antes.lower():
                 p.version_despues = p.version_antes
                 p.poner("LISTO_YA", p.version_antes)
@@ -302,9 +327,14 @@ class Orquestador:
                 await sesion.cerrar()
                 return await self._esperar_retiro(p)
             p.poner("SUBIENDO", f"{Path(cfg.firmware).name} sobre {p.version_antes}")
+            base = p.proxy.enviados
             await sesion.subir_firmware(cfg.firmware)
+            p.evento(f"Apareció 'Espere mientras se reinicia' · enviados {_mb(p.proxy.enviados - base)}")
             p.poner("REINICIANDO", "Grabando firmware; no desconectes la corriente")
-            cayo = await self._esperar(p, lambda: self._no(self._vivo(p)), cfg.t("caida_max_s"), 2)
+            cayo = await self._esperar_caida(p, base)
+            if not cayo:
+                destino = await sesion.diagnostico("No se detectó el reinicio")
+                p.diagnostico = str(destino or "")
         except Exception as e:
             destino = await sesion.diagnostico(str(e))
             p.diagnostico = str(destino or "")
@@ -314,12 +344,23 @@ class Orquestador:
             return await self._esperar_retiro(p)
         await sesion.cerrar()
         if not cayo:
-            p.poner("ERROR", "El módem no se reinició tras subir el firmware")
-            self.registro.anotar(p, "no_reinicio")
+            # Puede que se reiniciara sin que lo viéramos: se comprueba la versión antes de dar error
+            p.poner("VERIFICANDO", "No detecté el reinicio; reviso la versión")
+            p.version_despues, ultimo = await self._leer_version(p)
+            if cfg.version_objetivo.lower() in p.version_despues.lower():
+                p.poner("LISTO_OK", f"{p.version_antes} → {p.version_despues}")
+                self.registro.anotar(p, "ok")
+            else:
+                sigue = f" (sigue en {p.version_despues})" if p.version_despues else (f" ({ultimo})" if ultimo else "")
+                p.poner("ERROR", f"El módem no se reinició tras subir el firmware{sigue}")
+                self.registro.anotar(p, "no_reinicio")
             return await self._esperar_retiro(p)
+        p.evento("El módem dejó de responder: está reiniciando")
 
         # 3) Reinicio: esperar a que vuelva
         volvio = await self._esperar(p, lambda: self._estable(p, 3), cfg.t("reinicio_max_s"), 3)
+        if volvio:
+            p.evento(f"El módem volvió a responder tras {_mmss(time.time() - p.cambio)}")
         if not volvio:
             p.poner("SIN_VERIFICAR", "Subido; el módem no volvió a responder (¿se desconectó?)")
             self.registro.anotar(p, "sin_verificar")
@@ -333,24 +374,7 @@ class Orquestador:
         # 4) Verificación
         p.poner("VERIFICANDO", "Esperando a que cargue el panel")
         await asyncio.sleep(cfg.t("espera_web_s"))
-        ultimo = ""
-        for intento in range(3):
-            sesion = self._sesion(p)
-            try:
-                await sesion.abrir(grabar_har=False)
-                await sesion.login(p.clave)
-                p.version_despues = await sesion.version()
-                await sesion.cerrar()
-                break
-            except ClaveIncorrecta as e:
-                ultimo = f"No pude entrar tras el reinicio: {e}"
-                await sesion.cerrar()
-                break
-            except Exception as e:
-                ultimo = str(e)
-                await sesion.diagnostico(f"verificación {intento + 1}: {e}")
-                await sesion.cerrar()
-                await asyncio.sleep(20)
+        p.version_despues, ultimo = await self._leer_version(p)
         if cfg.version_objetivo.lower() in p.version_despues.lower():
             p.poner("LISTO_OK", f"{p.version_antes} → {p.version_despues}")
             self.registro.anotar(p, "ok")
@@ -364,7 +388,62 @@ class Orquestador:
 
     def _sesion(self, p: Puerto) -> SesionModem:
         etiqueta = "".join(c if c.isalnum() else "-" for c in p.adaptador.nombre)
-        return SesionModem(self._pw, self.cfg, p.proxy.puerto, etiqueta, Path(self.cfg.carpeta_registros))
+
+        def captura(jpg: bytes) -> None:
+            p.vista, p.vista_t = jpg, time.time()
+
+        return SesionModem(self._pw, self.cfg, p.proxy.puerto, etiqueta, Path(self.cfg.carpeta_registros),
+                           evento=p.evento, captura=captura)
+
+    async def _leer_version(self, p: Puerto) -> tuple[str, str]:
+        """Nueva sesión: login + versión, hasta 3 intentos. Devuelve (versión, último error)."""
+        ultimo = ""
+        for intento in range(3):
+            sesion = self._sesion(p)
+            try:
+                await sesion.abrir(grabar_har=False)
+                await sesion.login(p.clave)
+                v = await sesion.version()
+                p.evento(f"Versión leída: {v}")
+                await sesion.cerrar()
+                return v, ""
+            except ClaveIncorrecta as e:
+                ultimo = f"No pude entrar: {e}"
+                p.evento(ultimo, "error")
+                await sesion.cerrar()
+                return "", ultimo
+            except Exception as e:
+                ultimo = str(e)
+                p.evento(f"Lectura de versión {intento + 1}/3 falló: {e}", "warn")
+                await sesion.diagnostico(f"verificación {intento + 1}: {e}")
+                await sesion.cerrar()
+                await asyncio.sleep(20)
+        return "", ultimo
+
+    async def _esperar_caida(self, p: Puerto, base: int) -> bool:
+        """Tras la subida: espera a que la web caiga (o el enlace físico), contando lo enviado."""
+        limite = time.monotonic() + self.cfg.t("caida_max_s")
+        inicio = time.monotonic()
+        ultimo_aviso = inicio
+        seguidas = 0
+        while time.monotonic() < limite:
+            vivo = await self._vivo(p)
+            fisico = self._enlace_fisico(p)
+            seguidas = seguidas + 1 if (not vivo or fisico is False) else 0
+            if seguidas >= 2:
+                p.evento(f"Caída detectada a los {_mmss(time.monotonic() - inicio)} de la subida "
+                         f"({'sin enlace físico' if fisico is False else 'la web no responde'})")
+                return True
+            enviados = _mb(p.proxy.enviados - base)
+            p.detalle = f"Grabando firmware; no desconectes la corriente · enviados {enviados}"
+            if time.monotonic() - ultimo_aviso >= 30:
+                ultimo_aviso = time.monotonic()
+                p.evento(f"Esperando el reinicio ({_mmss(time.monotonic() - inicio)}): la web sigue "
+                         f"respondiendo · enviados {enviados}")
+            await asyncio.sleep(2)
+        p.evento(f"Pasaron {_mmss(self.cfg.t('caida_max_s'))} sin detectar el reinicio "
+                 f"(caida_max_s) · enviados {_mb(p.proxy.enviados - base)}", "warn")
+        return False
 
     def _grabar(self) -> bool:
         # El .har solo se graba en las 2 primeras sesiones (sirve para aprender la API del módem)
@@ -443,6 +522,8 @@ class Orquestador:
                 "web": p.web_ok,
                 "diagnostico": p.diagnostico,
                 "pasos": [s["estado"] for s in p.pasos],
+                "eventos": [_evento_ui(e) for e in list(p.eventos)[-6:]],
+                "vista_t": round(p.vista_t, 2),
             })
         return {
             "firmware": Path(self.cfg.firmware).name,
@@ -457,7 +538,21 @@ class Orquestador:
             },
             "avisos": self.avisos,
             "hoy": self.registro.resumen_hoy(),
+            "eventos": [_evento_ui(e) for e in list(self.eventos)[-200:]],
         }
+
+
+def _evento_ui(e: dict) -> dict:
+    return {"h": time.strftime("%H:%M:%S", time.localtime(e["t"])), "p": e["puerto"], "m": e["m"], "n": e["n"]}
+
+
+def _mb(n: int) -> str:
+    return f"{n / 1048576:.1f} MB"
+
+
+def _mmss(s: float) -> str:
+    s = int(max(0, s))
+    return f"{s // 60}:{s % 60:02d}"
 
 
 def _posterior(item: dict, instante: float) -> bool:

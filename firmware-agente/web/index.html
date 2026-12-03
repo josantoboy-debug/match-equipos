@@ -61,6 +61,21 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
 .leyenda i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:5px;vertical-align:-1px}
 .vacio{color:var(--muted);padding:30px;text-align:center;border:1px dashed var(--line2);border-radius:16px}
 .err{color:var(--danger);font-size:.85rem;min-height:1.1em;margin:0}
+.vista{display:block;width:100%;aspect-ratio:1366/900;object-fit:cover;object-position:top;border-radius:10px;border:1px solid var(--line2);background:var(--campo);cursor:zoom-in}
+.vista-vacia{display:flex;align-items:center;justify-content:center;width:100%;aspect-ratio:1366/900;border-radius:10px;border:1px dashed var(--line2);color:var(--muted);font-size:.8rem}
+.ev{list-style:none;margin:0;padding:0;font:12px/1.35 var(--mono);color:var(--muted);max-height:7.2em;overflow:auto}
+.ev li{display:flex;gap:6px}.ev b{font-weight:400;color:var(--muted);flex:none}
+.n-ok{color:var(--ok)}.n-warn{color:var(--warn)}.n-error{color:var(--danger)}.n-info{color:var(--text)}
+.registro{margin-top:18px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 14px}
+.registro-cab{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:8px}
+.registro h2{margin:0;font-size:1rem}
+.registro .ev{max-height:340px;font-size:12.5px}
+.registro .ev .pp{color:var(--info);flex:none;min-width:8ch}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.75);display:none;align-items:center;justify-content:center;padding:16px;z-index:10}
+.modal.on{display:flex}
+.modal figure{margin:0;max-width:1200px;width:100%}
+.modal img{width:100%;border-radius:12px;border:1px solid var(--line2);background:#fff}
+.modal figcaption{color:var(--muted);font-size:.85rem;margin-top:6px;display:flex;justify-content:space-between;gap:8px}
 @media (max-width:600px){header,main{padding:12px 16px}.grid{grid-template-columns:1fr}}
 </style>
 </head>
@@ -89,6 +104,16 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
     <span class="chip"><b id="nMal">0</b>con fallo</span>
   </div>
   <div class="grid" id="grid"><div class="vacio">Buscando adaptadores con IP 192.168.60.x…</div></div>
+  <section class="registro" aria-label="Registro de eventos">
+    <div class="registro-cab">
+      <h2>Registro de eventos</h2>
+      <div class="pp">
+        <select id="filtro" aria-label="Filtrar por puerto"><option value="">Todos los puertos</option></select>
+        <button class="btn" id="copiar">Copiar registro</button>
+      </div>
+    </div>
+    <ul class="ev" id="eventos"><li>Sin eventos todavía.</li></ul>
+  </section>
   <div class="leyenda">
     <span><i style="background:var(--muted)"></i>Libre / esperando</span>
     <span><i style="background:var(--accent)"></i>Tu turno o trabajando</span>
@@ -97,6 +122,9 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
     <span><i style="background:var(--danger)"></i>Error</span>
   </div>
 </main>
+<div class="modal" id="modal" role="dialog" aria-modal="true" aria-label="Vista previa">
+  <figure><img id="modalImg" alt="Vista previa del navegador oculto"><figcaption><span id="modalTxt"></span><span>Clic fuera o Esc para cerrar</span></figcaption></figure>
+</div>
 <script>
 (function () {
   'use strict';
@@ -115,6 +143,9 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
   var turnoPrevio = null;
   var ctxAudio = null;
   var escribiendo = {};
+  var abiertoModal = null;
+  var ultimoEstado = null;
+  function srcVista(p) { return '/api/vista/' + encodeURIComponent(p.nombre) + '?t=' + p.vista_t; }
 
   function post(url, cuerpo) {
     return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Agente': '1' },
@@ -160,6 +191,15 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
     if (COLOR[p.estado] === 'verde') det = det + ' · Retira el módem y conecta el siguiente';
     c.appendChild(el('div', 'det', det));
 
+    if (p.vista_t) {
+      var img = el('img', 'vista'); img.alt = 'Vista previa de ' + p.nombre; img.src = srcVista(p);
+      img.title = 'Ver en grande';
+      img.addEventListener('click', function () { abiertoModal = p.nombre; pintarModal(); });
+      c.appendChild(img);
+    } else if (p.estado !== 'SIN_ENLACE') {
+      c.appendChild(el('div', 'vista-vacia', 'La vista previa aparece al abrir el panel del módem'));
+    }
+
     var pasos = el('div', 'pasos');
     var idx = ORDEN.indexOf(p.final ? 'FIN' : p.estado);
     ORDEN.forEach(function (_, i) {
@@ -178,6 +218,14 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
     fila(dl, 'Tiempo', p.transcurrido ? mmss(p.transcurrido) : '');
     fila(dl, 'Diagnóstico', p.diagnostico);
     c.appendChild(dl);
+
+    if (p.eventos && p.eventos.length) {
+      var ul = el('ul', 'ev');
+      p.eventos.slice().reverse().forEach(function (e) {
+        var li = el('li', 'n-' + e.n); li.appendChild(el('b', '', e.h)); li.appendChild(el('span', '', e.m)); ul.appendChild(li);
+      });
+      c.appendChild(ul);
+    }
 
     if (ESPERA_CLAVE[p.estado] && !p.clave) {
       var m = el('form', 'manual');
@@ -206,9 +254,58 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
     return c;
   }
 
-  function alertar(msg) { $('ppErr').textContent = msg || ''; }
+  var tAlerta = null;
+  function alertar(msg) {
+    $('ppErr').textContent = msg || '';
+    clearTimeout(tAlerta);
+    if (msg) tAlerta = setTimeout(function () { $('ppErr').textContent = ''; }, 8000);
+  }
+
+  function pintarModal() {
+    var m = $('modal');
+    if (!abiertoModal || !ultimoEstado) { m.classList.remove('on'); return; }
+    var p = ultimoEstado.puertos.filter(function (x) { return x.nombre === abiertoModal; })[0];
+    if (!p || !p.vista_t) { m.classList.remove('on'); abiertoModal = null; return; }
+    var src = srcVista(p);
+    if ($('modalImg').getAttribute('src') !== src) $('modalImg').src = src;
+    $('modalTxt').textContent = p.nombre + ' · ' + p.etiqueta + ' · imagen de las ' + new Date(p.vista_t * 1000).toLocaleTimeString();
+    m.classList.add('on');
+  }
+  $('modal').addEventListener('click', function (e) { if (e.target.id === 'modal') { abiertoModal = null; pintarModal(); } });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && abiertoModal) { abiertoModal = null; pintarModal(); } });
+
+  function textoEvento(e) { return e.h + '  ' + e.p + '  ' + e.m; }
+  function pintarEventos(s) {
+    var f = $('filtro');
+    s.puertos.forEach(function (p) {
+      if (![].some.call(f.options, function (o) { return o.value === p.nombre; })) {
+        var o = el('option', '', p.nombre); o.value = p.nombre; f.appendChild(o);
+      }
+    });
+    var lista = s.eventos.filter(function (e) { return !f.value || e.p === f.value; }).slice().reverse();
+    var ul = $('eventos');
+    var firma = lista.length + '|' + (lista[0] ? textoEvento(lista[0]) : '') + '|' + f.value;
+    if (ul.dataset.firma === firma) return;
+    ul.dataset.firma = firma;
+    ul.textContent = '';
+    if (!lista.length) { ul.appendChild(el('li', '', 'Sin eventos todavía.')); return; }
+    lista.forEach(function (e) {
+      var li = el('li', 'n-' + e.n);
+      li.appendChild(el('b', '', e.h)); li.appendChild(el('span', 'pp', e.p)); li.appendChild(el('span', '', e.m));
+      ul.appendChild(li);
+    });
+  }
+  $('filtro').addEventListener('change', function () { if (ultimoEstado) pintarEventos(ultimoEstado); });
+  $('copiar').addEventListener('click', function () {
+    if (!ultimoEstado) return;
+    var f = $('filtro').value;
+    var txt = ultimoEstado.eventos.filter(function (e) { return !f || e.p === f; }).map(textoEvento).join('\n');
+    var hecho = function () { $('copiar').textContent = '✓ Copiado'; setTimeout(function () { $('copiar').textContent = 'Copiar registro'; }, 1500); };
+    if (navigator.clipboard) navigator.clipboard.writeText(txt).then(hecho, function () { alertar('No se pudo copiar'); });
+  });
 
   function pintar(s) {
+    ultimoEstado = s;
     $('fw').textContent = s.firmware; $('obj').textContent = s.objetivo;
     $('nOk').textContent = s.hoy.ok; $('nYa').textContent = s.hoy.ya_actualizado; $('nMal').textContent = s.hoy.fallos;
     var pp = s.portapapeles;
@@ -249,6 +346,8 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
       previo[p.nombre] = p.estado;
       grid.appendChild(tarjeta(p));
     });
+    pintarEventos(s);
+    pintarModal();
     if (foco) {
       var inp = grid.querySelector('.puerto[data-puerto="' + CSS.escape(foco) + '"] input');
       if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }

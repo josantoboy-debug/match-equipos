@@ -41,6 +41,13 @@ def crear_app(orq: Orquestador) -> web.Application:
     async def estado(_):
         return web.json_response(orq.estado(), headers={"Cache-Control": "no-store"})
 
+    async def vista(request):
+        p = orq.puertos.get(request.match_info["puerto"])
+        if not p or not p.vista:
+            return web.Response(status=404)
+        # cada imagen tiene su propia URL (?t=…), así el navegador la puede guardar en caché
+        return web.Response(body=p.vista, content_type="image/jpeg", headers={"Cache-Control": "max-age=300"})
+
     async def clave(request):
         datos = await request.json()
         try:
@@ -80,6 +87,7 @@ def crear_app(orq: Orquestador) -> web.Application:
 
     app.router.add_get("/", inicio)
     app.router.add_get("/api/estado", estado)
+    app.router.add_get("/api/vista/{puerto}", vista)
     app.router.add_post("/api/clave", clave)
     app.router.add_post("/api/reintentar", reintentar)
     app.router.add_get("/api/operadores", operadores)

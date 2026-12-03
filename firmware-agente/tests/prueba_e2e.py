@@ -1,4 +1,4 @@
-"""Prueba de punta a punta: 3 módems simulados en 3 "adaptadores" a la vez.
+"""Prueba de punta a punta: 4 módems simulados en 4 "adaptadores" a la vez.
 
   Puerto A: escaneo correcto en Portapapeles → actualiza y verifica.
   Puerto B: primero se escanea una clave equivocada → 1 solo intento fallido;
@@ -36,8 +36,9 @@ from fw.orquestador import Orquestador  # noqa: E402
 from simuladores import Modem, ModemsSimulados, PortapapelesSimulado  # noqa: E402
 
 VIEJA, NUEVA = "SGFA610000207", "SGFA610000217"
-CLAVES = {"Puerto A": "6#Uw&4gxkycR", "Puerto B": "mByTaGoGJK#D", "Puerto C": "7pVoYydmky2m"}
-IPS = {"Puerto A": "127.0.0.2", "Puerto B": "127.0.0.3", "Puerto C": "127.0.0.4"}
+CLAVES = {"Puerto A": "6#Uw&4gxkycR", "Puerto B": "mByTaGoGJK#D", "Puerto C": "7pVoYydmky2m",
+          "Puerto D": "GXYS-Af6pu-J"}
+IPS = {"Puerto A": "127.0.0.2", "Puerto B": "127.0.0.3", "Puerto C": "127.0.0.4", "Puerto D": "127.0.0.5"}
 P_MODEM, P_PP, P_UI = 18443, 18099, 18765
 
 
@@ -56,6 +57,7 @@ async def principal(chromium: str, carpeta_capturas: str | None) -> None:
     modems.agregar(Modem(IPS["Puerto A"], CLAVES["Puerto A"], VIEJA))
     modems.agregar(Modem(IPS["Puerto B"], CLAVES["Puerto B"], VIEJA, mensaje_error=False))
     modems.agregar(Modem(IPS["Puerto C"], CLAVES["Puerto C"], NUEVA))
+    modems.agregar(Modem(IPS["Puerto D"], CLAVES["Puerto D"], VIEJA, no_reinicia=True))
     await modems.iniciar(P_MODEM)
     pp = PortapapelesSimulado()
     pp.escanear("CLAVE-VIEJA-QUE-NO-DEBE-USARSE")
@@ -69,7 +71,7 @@ async def principal(chromium: str, carpeta_capturas: str | None) -> None:
         "adaptadores": [{"nombre": n, "ip": ip} for n, ip in IPS.items()],
         "navegador": chromium, "puerto_ui": P_UI, "grabar_har": True,
         "carpeta_registros": str(tmp / "registros"),
-        "tiempos": {"enlace_estable_s": 1, "espera_web_s": 1, "subida_max_s": 60, "caida_max_s": 60,
+        "tiempos": {"enlace_estable_s": 1, "espera_web_s": 1, "subida_max_s": 60, "caida_max_s": 12,
                     "reinicio_max_s": 60, "desconexion_s": 3},
         "portapapeles": {"api_url": f"http://127.0.0.1:{P_PP}/exec", "supabase_url": f"http://127.0.0.1:{P_PP}",
                          "supabase_key": "clave-publica", "intervalo_s": 1},
@@ -111,9 +113,10 @@ async def principal(chromium: str, carpeta_capturas: str | None) -> None:
             async with s.get(ui + "/") as r:
                 comprobar(r.status == 200 and "Actualizador de firmware" in await r.text(), "el panel carga")
 
-            print("Tres módems a la vez")
+            print("Cuatro módems a la vez")
             b_equivocada = False
             c_manual = False
+            d_manual = False
             escaneados: set[tuple] = set()
             vistos_estados: dict[str, set] = {n: set() for n in IPS}
             limite = time.monotonic() + 240
@@ -125,10 +128,15 @@ async def principal(chromium: str, carpeta_capturas: str | None) -> None:
                     vistos_estados[n].add(p["estado"])
                 if capturas is not None:
                     clave_cap = tuple(sorted(x["estado"] for x in ps.values()))
-                    if clave_cap not in capturas and len(capturas) < 8 and len(ps) == 3:
+                    if clave_cap not in capturas and len(capturas) < 10 and len(ps) == 4:
                         capturas[clave_cap] = True
                         await capturar(len(capturas))
-                if len(ps) == 3:
+                if len(ps) == 4:
+                    d = ps["Puerto D"]
+                    if d["estado"] == "ESPERANDO_CLAVE" and not d_manual:
+                        async with s.post(ui + "/api/clave", json={"puerto": "Puerto D", "clave": CLAVES["Puerto D"]},
+                                          headers=H) as r:
+                            d_manual = (await r.json())["ok"]
                     c = ps["Puerto C"]
                     if c["estado"] == "ESPERANDO_CLAVE" and not c_manual:
                         async with s.post(ui + "/api/clave", json={"puerto": "Puerto C", "clave": CLAVES["Puerto C"]},
@@ -164,6 +172,21 @@ async def principal(chromium: str, carpeta_capturas: str | None) -> None:
             comprobar(c["clave_origen"] == "manual", "C: usó la clave manual")
             comprobar(mA.subidas == 1 and mB.subidas == 1, "cada módem recibió el firmware una vez")
             comprobar(mA.bytes_subidos == firmware.stat().st_size, "A recibió el archivo completo")
+            mD = modems.modems[IPS["Puerto D"]]
+            dd = ps["Puerto D"]
+            comprobar(dd["estado"] == "ERROR" and VIEJA in dd["detalle"] and mD.subidas == 1,
+                      f"D (no se reinicia): error que dice en qué versión sigue ({dd['detalle']})")
+            eventos_a = [e["m"] for e in est["eventos"] if e["p"] == "Puerto A"]
+            comprobar(any("clic en 'Sí'" in m for m in eventos_a), "registro: A confirmó con 'Sí'")
+            comprobar(any("POST /cgi/upload" in m and "→ 200" in m for m in eventos_a),
+                      "registro: se ve la subida POST /cgi/upload → 200")
+            comprobar(any("Caída detectada" in m for m in eventos_a), "registro: A registró la caída del módem")
+            comprobar(any("sin detectar el reinicio" in e["m"] for e in est["eventos"] if e["p"] == "Puerto D"),
+                      "registro: D avisa que no detectó el reinicio")
+            async with s.get(ui + "/api/vista/" + "Puerto%20A") as r:
+                cuerpo = await r.read()
+                comprobar(r.status == 200 and cuerpo[:3] == b"\xff\xd8\xff" and a["vista_t"] > 0,
+                          f"vista previa de A: JPEG de {len(cuerpo) // 1024} KB")
             comprobar(all(m.logins_fallidos == 0 for m in (mA, mC)), "A y C sin intentos fallidos")
             comprobar(sum(m.logins_fallidos for m in (mA, mB, mC)) == 1,
                       "la entrada vieja de Portapapeles nunca se probó")
@@ -171,8 +194,8 @@ async def principal(chromium: str, carpeta_capturas: str | None) -> None:
             filas = list(csv.DictReader((tmp / "registros" / "actualizaciones.csv").open(encoding="utf-8-sig"),
                                         delimiter=";"))
             resultados = sorted(f["resultado"] for f in filas)
-            comprobar(resultados == ["ok", "ok", "ya_actualizado"], f"registro CSV: {resultados}")
-            comprobar(est["hoy"] == {"ok": 2, "ya_actualizado": 1, "fallos": 0}, f"resumen de hoy: {est['hoy']}")
+            comprobar(resultados == ["no_reinicio", "ok", "ok", "ya_actualizado"], f"registro CSV: {resultados}")
+            comprobar(est["hoy"] == {"ok": 2, "ya_actualizado": 1, "fallos": 1}, f"resumen de hoy: {est['hoy']}")
             hars = list((tmp / "registros").glob("*.har"))
             comprobar(1 <= len(hars) <= 2, f"se grabaron {len(hars)} .har para aprender la API")
 

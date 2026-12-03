@@ -15,7 +15,7 @@
     "enlace_estable_s": 3,
     "espera_web_s": 20,
     "subida_max_s": 300,
-    "caida_max_s": 300,
+    "caida_max_s": 600,
     "reinicio_max_s": 900,
     "desconexion_s": 6
   },

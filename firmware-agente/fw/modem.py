@@ -25,7 +25,12 @@ RE_VERSION = re.compile(r"(?:Versi[oó]n\s+de\s+firmware|Firmware\s+version|Vers
 RE_BOTON_LOGIN = re.compile(r"^\s*(login|iniciar sesi[oó]n|entrar|acceder)\s*$", re.I)
 RE_BOTON_ACTUALIZAR = re.compile(r"^\s*(actualizaci[oó]n|actualizar|actualizar software|update|upgrade)\s*$", re.I)
 RE_BOTON_CONFIRMAR = re.compile(r"^\s*(aceptar|ok|s[ií]|confirmar|continuar|yes)\s*$", re.I)
-RE_REINICIANDO = re.compile(r"espere mientras se reinicia|se reinicia|reiniciando|rebooting|please wait", re.I)
+# Modal de confirmación tras pulsar "Actualización" (visto en el video):
+#   "Update Software Firmware — Su gateway se actualizará con firmware seleccionado.  [No] [Sí]"
+RE_CONFIRMACION = re.compile(r"se actualizar[aá] con (el )?firmware|update software firmware|are you sure|est[aá] seguro", re.I)
+# OJO: la nota naranja fija de la página dice "...el portal de acceso se reiniciará"; por eso aquí
+# solo vale la frase exacta del modal de espera, nunca "se reinicia" a secas.
+RE_REINICIANDO = re.compile(r"espere mientras se reinicia|rebooting", re.I)
 RE_ERROR_LOGIN = re.compile(r"contrase[nñ]a (incorrecta|inv[aá]lida)|incorrect|invalid|bloquead|locked|demasiados intentos", re.I)
 
 
@@ -40,7 +45,11 @@ class ClaveIncorrecta(ErrorModem):
 class SesionModem:
     """Un navegador oculto que sale por el proxy de un adaptador."""
 
-    def __init__(self, pw: Playwright, cfg: Config, puerto_proxy: int, etiqueta: str, carpeta: Path):
+    def __init__(self, pw: Playwright, cfg: Config, puerto_proxy: int, etiqueta: str, carpeta: Path,
+                 evento=None, captura=None):
+        self.evento = evento or (lambda m, n="info": None)
+        self.captura = captura
+        self._vista: asyncio.Task | None = None
         self.pw = pw
         self.cfg = cfg
         self.puerto_proxy = puerto_proxy
@@ -74,9 +83,57 @@ class SesionModem:
         self.ctx = await self.browser.new_context(**ctx_op)
         self.ctx.set_default_timeout(20000)
         self.page = await self.ctx.new_page()
-        self.page.on("dialog", lambda d: asyncio.ensure_future(d.accept()))
+
+        def dialogo(d):
+            self.evento(f"Diálogo del navegador aceptado: {d.message[:120]}")
+            asyncio.ensure_future(d.accept())
+
+        self.page.on("dialog", dialogo)
+        self.page.on("requestfinished", lambda r: asyncio.ensure_future(self._red_ok(r)))
+        self.page.on("requestfailed", self._red_fallo)
+        if self.captura:
+            self._vista = asyncio.ensure_future(self._previsualizar())
+
+    async def _red_ok(self, req) -> None:
+        """Registra las peticiones que cambian algo (POST/PUT) y los errores HTTP."""
+        try:
+            resp = await req.response()
+            estado = resp.status if resp else 0
+            if req.method != "GET" or estado >= 400:
+                ruta = req.url.split("://", 1)[-1].split("/", 1)[-1]
+                tam = len(req.post_data_buffer or b"") if req.method != "GET" else 0
+                extra = f" · {tam / 1048576:.1f} MB" if tam > 1048576 else ""
+                self.evento(f"Red: {req.method} /{ruta[:60]} → {estado}{extra}",
+                            "warn" if estado >= 400 else "info")
+        except Exception:
+            pass
+
+    def _red_fallo(self, req) -> None:
+        ruta = req.url.split("://", 1)[-1].split("/", 1)[-1]
+        if req.method != "GET" or "cgi" in ruta:
+            self.evento(f"Red: {req.method} /{ruta[:60]} falló ({req.failure})", "warn")
+
+    async def _previsualizar(self) -> None:
+        """Vista previa en vivo: una captura JPEG cada ~1.5 s mientras el navegador está abierto."""
+        while self.page is not None:
+            try:
+                jpg = await self.page.screenshot(type="jpeg", quality=55, timeout=4000)
+                self.captura(jpg)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+            await asyncio.sleep(1.5)
 
     async def cerrar(self) -> None:
+        if self._vista:
+            self._vista.cancel()
+            self._vista = None
+            if self.page is not None and self.captura:
+                try:   # última imagen antes de cerrar
+                    self.captura(await self.page.screenshot(type="jpeg", quality=55, timeout=3000))
+                except Exception:
+                    pass
         for paso in (self.ctx, self.browser):
             if paso is None:
                 continue
@@ -91,7 +148,15 @@ class SesionModem:
         p = self.page
         await p.goto(self.cfg.base_url + RUTA_LOGIN, wait_until="domcontentloaded", timeout=45000)
         campo_clave = p.locator("input[type=password]:visible").first
-        await campo_clave.wait_for(state="visible", timeout=45000)
+        limite = time.monotonic() + 45
+        while not await campo_clave.count():
+            # si el módem ya tenía la sesión abierta, la GUI salta del login al inicio
+            if time.monotonic() > limite:
+                raise ErrorModem("No apareció la página de login del módem")
+            if "login" not in p.url.lower() and len((await self._texto()).strip()) > 15:
+                self.evento("El panel ya tenía la sesión abierta")
+                return
+            await asyncio.sleep(0.5)
         usuario = p.locator("input:visible:not([type=password]):not([type=hidden])"
                             ":not([type=checkbox]):not([type=radio]):not([type=file])").first
         if await usuario.count():
@@ -132,6 +197,7 @@ class SesionModem:
         archivo = p.locator("input[type=file]").first
         await archivo.wait_for(state="attached", timeout=20000)
         await archivo.set_input_files(ruta)
+        self.evento(f"Archivo elegido: {Path(ruta).name}")
         await asyncio.sleep(0.5)
         boton = p.get_by_role("button", name=RE_BOTON_ACTUALIZAR)
         if not await boton.count():
@@ -139,8 +205,10 @@ class SesionModem:
         if not await boton.count():
             raise ErrorModem("No encontré el botón 'Actualización'")
         await boton.first.click()
+        self.evento("Clic en 'Actualización'")
 
-        # Algunas versiones piden confirmar en un modal propio (no un alert del navegador)
+        # Tras "Actualización" el módem pregunta "Su gateway se actualizará…  [No] [Sí]".
+        # Sin pulsar "Sí" no sube nada y el módem nunca se reinicia.
         limite = time.monotonic() + self.cfg.t("subida_max_s")
         confirmado = False
         while time.monotonic() < limite:
@@ -148,15 +216,25 @@ class SesionModem:
             try:
                 texto = await self._texto()
             except Exception:
-                return   # la página cayó: el módem ya se está reiniciando
-            if RE_REINICIANDO.search(texto):
-                return
-            if not confirmado:
-                conf = p.get_by_role("button", name=RE_BOTON_CONFIRMAR)
-                if await conf.count() and await conf.first.is_visible():
-                    await conf.first.click()
+                if confirmado:
+                    return   # la página cayó tras confirmar: el módem ya se está reiniciando
+                raise ErrorModem("La página dejó de responder antes de confirmar la actualización")
+            if not confirmado and RE_CONFIRMACION.search(texto):
+                si = p.get_by_role("button", name=RE_BOTON_CONFIRMAR)
+                if not await si.count():
+                    si = p.locator("button, input[type=button], input[type=submit], a").filter(has_text=RE_BOTON_CONFIRMAR)
+                visibles = [b for b in await si.all() if await b.is_visible()]
+                if visibles:
+                    await visibles[-1].click()
                     confirmado = True
-        raise ErrorModem("Tras pulsar 'Actualización' no apareció 'Espere mientras se reinicia'")
+                    self.evento("Confirmación 'Su gateway se actualizará…' → clic en 'Sí'")
+                    continue
+            if RE_REINICIANDO.search(texto):
+                if not confirmado:
+                    self.evento("Apareció la espera sin pedir confirmación", "warn")
+                return
+        raise ErrorModem("Tras pulsar 'Actualización' no apareció la confirmación ni 'Espere mientras se reinicia'"
+                         if not confirmado else "Confirmé con 'Sí' pero no apareció 'Espere mientras se reinicia'")
 
     async def diagnostico(self, motivo: str) -> Path | None:
         """Guarda captura y HTML de la página actual."""

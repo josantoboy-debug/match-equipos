@@ -19,6 +19,7 @@ class ProxyAdaptador:
         self.puertos = puertos_permitidos
         self.servidor: asyncio.base_events.Server | None = None
         self.puerto = 0
+        self.enviados = 0     # bytes navegador → módem (sirve para ver si la subida del .gsdf llegó)
 
     async def iniciar(self) -> int:
         self.servidor = await asyncio.start_server(self._atender, "127.0.0.1", 0)
@@ -54,7 +55,7 @@ class ProxyAdaptador:
                 return
             escritor.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
             await escritor.drain()
-            await self._tubo(lector, escritor, *remoto)
+            await self._tubo(lector, escritor, *remoto, contar=self._contar)
             return
 
         # HTTP plano con URI absoluta (p. ej. una redirección http:// del módem)
@@ -75,7 +76,10 @@ class ProxyAdaptador:
         r_lector, r_escritor = remoto
         lineas = [l for l in resto.split(b"\r\n") if l and not l.lower().startswith(b"proxy-")]
         r_escritor.write(f"{metodo} /{ruta} {version}\r\n".encode("latin-1") + b"\r\n".join(lineas) + b"\r\n\r\n")
-        await self._tubo(lector, escritor, r_lector, r_escritor)
+        await self._tubo(lector, escritor, r_lector, r_escritor, contar=self._contar)
+
+    def _contar(self, n: int) -> None:
+        self.enviados += n
 
     def _permitido(self, host: str, puerto: str) -> bool:
         return host.strip("[]") == self.host and puerto.isdigit() and int(puerto) in self.puertos
@@ -98,13 +102,15 @@ class ProxyAdaptador:
         escritor.close()
 
     @staticmethod
-    async def _tubo(l1, e1, l2, e2) -> None:
-        async def copiar(origen: asyncio.StreamReader, destino: asyncio.StreamWriter):
+    async def _tubo(l1, e1, l2, e2, contar=None) -> None:
+        async def copiar(origen: asyncio.StreamReader, destino: asyncio.StreamWriter, cuenta=None):
             try:
                 while True:
                     datos = await origen.read(65536)
                     if not datos:
                         break
+                    if cuenta:
+                        cuenta(len(datos))
                     destino.write(datos)
                     await destino.drain()
             except (OSError, asyncio.IncompleteReadError):
@@ -115,4 +121,4 @@ class ProxyAdaptador:
                 except OSError:
                     pass
 
-        await asyncio.gather(copiar(l1, e2), copiar(l2, e1))
+        await asyncio.gather(copiar(l1, e2, contar), copiar(l2, e1))
