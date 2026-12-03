@@ -89,7 +89,7 @@ async def principal(chromium: str, carpeta_capturas: str | None) -> None:
     if carpeta_capturas:
         Path(carpeta_capturas).mkdir(parents=True, exist_ok=True)
         navegador_cap = await orq._pw.chromium.launch(executable_path=chromium if "/" in chromium else None)
-        pagina_cap = await navegador_cap.new_page(viewport={"width": 1280, "height": 720})
+        pagina_cap = await navegador_cap.new_page(viewport={"width": 1600, "height": 720})
         await pagina_cap.goto(ui)
 
     async def capturar(n: int) -> None:

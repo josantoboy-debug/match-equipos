@@ -19,7 +19,10 @@ header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:s
 h1{margin:0;font-size:1.25rem}
 .sub{margin:2px 0 0;color:var(--muted);font-size:.85rem}
 .sub code{font-family:var(--mono);color:var(--text)}
-main{padding:16px 20px;max-width:1400px;margin:0 auto}
+main{padding:16px 20px;max-width:1920px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;align-items:start}
+.izq{min-width:0}
+.der{position:sticky;top:12px;min-width:0}
+@media (max-width:1100px){main{grid-template-columns:1fr}.der{position:static;order:-1}}
 .btn{font:inherit;font-weight:600;padding:9px 14px;border-radius:10px;border:1px solid var(--line2);background:var(--sec);color:var(--text);cursor:pointer}
 .btn.pri{background:var(--pri);border-color:var(--pri);color:#fff}
 .btn:disabled{opacity:.55;cursor:default}
@@ -36,7 +39,7 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
 .turno.on{display:flex}
 .turno .icono{font-size:1.8rem}
 .aviso{padding:10px 14px;border-radius:12px;margin-bottom:12px;background:var(--warn-bg);border:1px solid var(--warn);color:var(--warn)}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}
 .puerto{background:var(--card);border:2px solid var(--line);border-radius:16px;padding:14px;display:flex;flex-direction:column;gap:10px;min-height:250px}
 .puerto h2{margin:0;font-size:1.05rem;display:flex;justify-content:space-between;gap:8px}
 .puerto h2 small{font-weight:400;color:var(--muted);font-family:var(--mono);font-size:.8rem}
@@ -76,14 +79,18 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
 .modal figure{margin:0;max-width:1200px;width:100%}
 .modal img{width:100%;border-radius:12px;border:1px solid var(--line2);background:#fff}
 .modal figcaption{color:var(--muted);font-size:.85rem;margin-top:6px;display:flex;justify-content:space-between;gap:8px}
-.registro.ppl{margin:0 0 14px}
-.claves{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;max-height:300px;overflow:auto}
-.claves li{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--campo)}
+.registro.ppl{margin:0;padding:10px}
+.ppl .registro-cab{margin-bottom:6px}
+.ppl .registro-cab .btn{padding:5px 10px;font-size:.8rem}
+.claves{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px;max-height:calc(100vh - 110px);overflow:auto}
+.claves li{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:4px 8px;padding:6px 8px;border:1px solid var(--line);border-radius:10px;background:var(--campo)}
 .claves li.nueva{border-color:var(--accent)}
-.claves .h{font:12px var(--mono);color:var(--muted);flex:none}
-.claves .k{font:15px var(--mono);flex:1;min-width:10ch;overflow-wrap:anywhere}
-.claves .acc{display:flex;flex-wrap:wrap;gap:6px}
-.claves .btn{padding:6px 10px;font-size:.85rem}
+.claves .h{font:11px var(--mono);color:var(--muted)}
+.claves .k{font:14px var(--mono);overflow-wrap:anywhere}
+.claves .acc{grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.claves .acc:empty{display:none}
+.claves .btn{padding:4px 9px;font-size:.8rem;border-radius:8px}
+.claves .btn.eth{font-family:var(--mono);min-width:5.2ch}
 .claves .usada{font-size:.8rem;color:var(--ok)}.claves .descartada{font-size:.8rem;color:var(--muted)}
 @media (max-width:600px){header,main{padding:12px 16px}.grid{grid-template-columns:1fr}}
 </style>
@@ -104,16 +111,10 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
   </div>
 </header>
 <main>
+ <div class="izq">
   <p class="err" id="ppErr"></p>
   <div id="avisos"></div>
   <div class="turno" id="turno" role="status" aria-live="polite"><span class="icono">📷</span><span id="turnoTxt"></span></div>
-  <section class="registro ppl" id="ppLista" hidden aria-label="Portapapeles">
-    <div class="registro-cab">
-      <h2>📋 Portapapeles</h2>
-      <div class="pp"><span class="estado" id="ppLeido"></span><button class="btn" id="ppAct">Actualizar</button></div>
-    </div>
-    <ul class="claves" id="claves"></ul>
-  </section>
   <div class="resumen">
     <span class="chip"><b id="nOk">0</b>actualizados hoy</span>
     <span class="chip"><b id="nYa">0</b>ya estaban al día</span>
@@ -137,6 +138,16 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
     <span><i style="background:var(--ok)"></i>Listo: retira el módem</span>
     <span><i style="background:var(--danger)"></i>Error</span>
   </div>
+ </div>
+ <aside class="der">
+  <section class="registro ppl" id="ppLista" hidden aria-label="Portapapeles">
+    <div class="registro-cab">
+      <h2>📋 Portapapeles</h2>
+      <div class="pp"><span class="estado" id="ppLeido"></span><button class="btn" id="ppAct">Actualizar</button></div>
+    </div>
+    <ul class="claves" id="claves"></ul>
+  </section>
+ </aside>
 </main>
 <div class="modal" id="modal" role="dialog" aria-modal="true" aria-label="Vista previa">
   <figure><img id="modalImg" alt="Vista previa del navegador oculto"><figcaption><span id="modalTxt"></span><span>Clic fuera o Esc para cerrar</span></figcaption></figure>
@@ -326,6 +337,8 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
     var hecho = function () { var t = b.textContent; b.textContent = '✓'; setTimeout(function () { b.textContent = t; }, 1200); };
     if (navigator.clipboard) navigator.clipboard.writeText(txt).then(hecho, function () { alertar('No se pudo copiar'); });
   }
+  // "Ethernet 3" → "ETH3" para los botones del Portapapeles
+  function corto(n) { return String(n).replace(/^ethernet\s*/i, 'ETH').replace(/^puerto\s*/i, 'P'); }
   function pintarClaves(s) {
     var pp = s.portapapeles;
     $('ppLista').hidden = !pp.conectado;
@@ -341,13 +354,17 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
     if (!pp.items.length) { ul.appendChild(el('li', '', 'Sin claves escaneadas todavía.')); return; }
     pp.items.forEach(function (it, i) {
       var li = el('li', i === 0 && !it.usado ? 'nueva' : '');
-      li.appendChild(el('span', 'h', it.h));
+      li.appendChild(el('span', 'h', it.h.slice(0, 5)));
       li.appendChild(el('span', 'k', it.clave));
+      var c = el('button', 'btn', 'Copiar');
+      c.addEventListener('click', function () { copiarTexto(it.clave, c); });
+      li.appendChild(c);
       var acc = el('div', 'acc');
-      if (it.usado && it.usado !== 'descartada') acc.appendChild(el('span', 'usada', '✓ usada en ' + it.usado));
+      if (it.usado && it.usado !== 'descartada') acc.appendChild(el('span', 'usada', '✓ ' + corto(it.usado)));
       else if (it.usado) acc.appendChild(el('span', 'descartada', 'descartada'));
       if (!it.usado) libres.forEach(function (p) {
-        var b = el('button', 'btn' + (p.turno ? ' pri' : ''), 'Usar en ' + p.nombre);
+        var b = el('button', 'btn eth' + (p.turno ? ' pri' : ''), corto(p.nombre));
+        b.title = 'Usar esta clave en ' + p.nombre;
         b.addEventListener('click', function () {
           b.disabled = true;
           post('/api/clave', { puerto: p.nombre, clave: it.clave, id: it.id }).then(function (r) {
@@ -357,9 +374,6 @@ input,select{font:inherit;color:var(--text);background:var(--campo);border:1px s
         });
         acc.appendChild(b);
       });
-      var c = el('button', 'btn', 'Copiar');
-      c.addEventListener('click', function () { copiarTexto(it.clave, c); });
-      acc.appendChild(c);
       li.appendChild(acc);
       ul.appendChild(li);
     });
